@@ -287,16 +287,36 @@ export type SteadfastPaymentConsignment = {
  * payment covered, and what it actually paid. Guessing at it from "has this
  * order been marked deposited" is close but never exact — the two sets are
  * kept by different people for different reasons.
+ *
+ * Paged ten at a time, oldest first, with no total or next-page link in the
+ * body — so the only way to know the list has ended is a page that comes back
+ * short. Reading just the first page is what left every payout after the
+ * tenth unimported, and the couriers page still counting money that had long
+ * since reached the bank.
  */
 export async function listPayments(
   creds: SteadfastCredentials,
 ): Promise<SteadfastResult<SteadfastPayment[]>> {
-  const res = await request<{ payments?: SteadfastPayment[] }>(creds, "/payments", {
-    method: "GET",
-    okStatus: [1, 200],
-  });
-  if (!res.ok) return res;
-  return { ok: true, data: res.data.payments ?? [] };
+  const all: SteadfastPayment[] = [];
+  const seen = new Set<string>();
+  // A ceiling, not an expectation: 10 a page puts it at 1,000 payouts, and it
+  // only exists so an API that ignores `page` can't spin this forever.
+  for (let page = 1; page <= 100; page++) {
+    const res = await request<{ payments?: SteadfastPayment[] }>(creds, `/payments?page=${page}`, {
+      method: "GET",
+      okStatus: [1, 200],
+    });
+    if (!res.ok) return res;
+    const batch = res.data.payments ?? [];
+    const fresh = batch.filter((p) => !seen.has(p.payment_id));
+    for (const p of fresh) {
+      seen.add(p.payment_id);
+      all.push(p);
+    }
+    // A page that repeats what came before means `page` was ignored.
+    if (batch.length < 10 || fresh.length === 0) break;
+  }
+  return { ok: true, data: all };
 }
 
 /** One payout, with the parcels it settled. */
