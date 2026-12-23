@@ -206,6 +206,8 @@ export const ENTITY_LABEL: Record<string, string> = {
   Customer: "Customer",
   Courier: "Courier",
   CourierZone: "Courier zone",
+  CourierPayout: "Courier payout",
+  OutsideParcel: "Parcel without an order",
   Partner: "Partner",
   PartnerTxn: "Partner transaction",
   ProfitDistribution: "Profit distribution",

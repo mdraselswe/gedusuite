@@ -59,6 +59,7 @@ type Entry = DhakaStamp & {
   fromPurchase: boolean;
   fromDistribution: boolean;
   fromBoost: boolean;
+  fromPayout: boolean;
 };
 type SharePartner = { id: string; label: string; percent: number };
 type Distribution = DhakaStamp & {
@@ -355,15 +356,17 @@ export function TreasuryManager({
         { value: "purchase", label: "Purchase" },
         { value: "distribution", label: "Profit distribution" },
         { value: "boost", label: "Boosting" },
+        { value: "payout", label: "Courier payout" },
       ],
       match: (e, v) => {
         if (v === "manual") {
-          return !e.fromDeposit && !e.fromOrder && !e.fromPurchase && !e.fromDistribution && !e.fromBoost;
+          return !e.fromDeposit && !e.fromOrder && !e.fromPurchase && !e.fromDistribution && !e.fromBoost && !e.fromPayout;
         }
         if (v === "deposit") return e.fromDeposit;
         if (v === "order") return e.fromOrder;
         if (v === "purchase") return e.fromPurchase;
         if (v === "distribution") return e.fromDistribution;
+        if (v === "payout") return e.fromPayout;
         return e.fromBoost;
       },
     },
@@ -1322,6 +1325,8 @@ export function TreasuryManager({
                           <span className="text-xs text-muted-foreground">from distribution</span>
                         ) : e.fromBoost ? (
                           <span className="text-xs text-muted-foreground">from boosting</span>
+                        ) : e.fromPayout ? (
+                          <span className="text-xs text-muted-foreground">from courier payout</span>
                         ) : (
                           <Button variant="ghost" size="sm" onClick={() => onDelete(e.id)}>
                             Delete

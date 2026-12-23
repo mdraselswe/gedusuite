@@ -99,6 +99,11 @@ export async function buildSnapshot(workspaceId: string): Promise<Snapshot> {
     prisma.comboItem.findMany({ where: { comboSet: { workspaceId } } }),
   ]);
   const stockAdjustments = await prisma.stockAdjustment.findMany({ where: { workspaceId } });
+  // Which payouts have been imported, and what in them wasn't the shop's.
+  // Without these a restore forgets every import, and the next one writes all
+  // the difference entries a second time.
+  const courierPayouts = await prisma.courierPayout.findMany({ where: { workspaceId } });
+  const outsideParcels = await prisma.outsideParcel.findMany({ where: { workspaceId } });
 
   // JSON.stringify serializes Prisma Decimal → numeric string and Date → ISO,
   // both of which Prisma accepts back as inputs on restore.
@@ -124,6 +129,8 @@ export async function buildSnapshot(workspaceId: string): Promise<Snapshot> {
     boostDailySpends,
     couriers,
     courierZones,
+    courierPayouts,
+    outsideParcels,
     comboSets,
     comboItems,
   } as unknown as Snapshot["tables"];
@@ -241,6 +248,8 @@ export async function restoreSnapshot(
         }) as Row,
     );
   const validTxnIds = new Set(partnerTxns.map((x) => x.id as string));
+  const courierPayouts = force(rows("courierPayouts"));
+  const validPayoutIds = new Set(courierPayouts.map((p) => p.id as string));
   const treasuryEntries = force(rows("treasuryEntries")).map(
     (e) =>
       ({
@@ -251,6 +260,7 @@ export async function restoreSnapshot(
           ? e.distributionId
           : null,
         boostSpendId: validBoostSpendIds.has(e.boostSpendId as string) ? e.boostSpendId : null,
+        courierPayoutId: validPayoutIds.has(e.courierPayoutId as string) ? e.courierPayoutId : null,
       }) as Row,
   );
   const orders = force(rows("orders")).map(
@@ -334,6 +344,9 @@ export async function restoreSnapshot(
       // Before orders: an order carries the courier and zone that priced it.
       await insert("couriers", tx.courier, force(rows("couriers")));
       await insert("courierZones", tx.courierZone, force(rows("courierZones")));
+      // Before treasuryEntries, which point at the payout they balance.
+      await insert("courierPayouts", tx.courierPayout, courierPayouts);
+      await insert("outsideParcels", tx.outsideParcel, force(rows("outsideParcels")));
       await insert("boostCampaigns", tx.boostCampaign, boostCampaigns);
       await insert("boostAdSets", tx.boostAdSet, boostAdSets);
       await insert("boostDailySpends", tx.boostDailySpend, boostDailySpends);
@@ -342,8 +355,9 @@ export async function restoreSnapshot(
       // purchase, so the purchase has to exist before they land.
       await insert("internalPurchases", tx.internalPurchase, internalPurchases);
       await insert("partnerTxns", tx.partnerTxn, partnerTxns);
-      await insert("treasuryEntries", tx.treasuryEntry, treasuryEntries);
       await insert("orders", tx.order, orders);
+      // After orders: an order's deposit points at the order it banked.
+      await insert("treasuryEntries", tx.treasuryEntry, treasuryEntries);
       await insert("orderItems", tx.orderItem, orderItems);
       await insert("orderGifts", tx.orderGift, orderGifts);
       await insert("returns", tx.return, returns);

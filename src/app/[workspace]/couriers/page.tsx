@@ -8,7 +8,8 @@ import { computeOrderTotals } from "@/lib/orders";
 import { codCollectable, deliveryCostCharged } from "@/lib/order-cash";
 import { expectedCourierBalance } from "@/lib/courier";
 import { loadCourierCredentials } from "@/lib/courier-credentials";
-import { getBalance } from "@/lib/steadfast";
+import { getBalance, statusByConsignment } from "@/lib/steadfast";
+import { ownerDue } from "@/lib/outside-parcels";
 import { PageHeader } from "@/components/ui/page-header";
 import { buttonVariants } from "@/components/ui/button";
 import { CourierReconciliation, type CourierAccount } from "@/components/sales/courier-reconciliation";
@@ -111,13 +112,30 @@ export default async function CouriersPage({
   // being typed in. A balance page that fails to render because a third party
   // is down would be a worse trade than a missing convenience.
   const liveBalances = new Map<string, number>();
+  const outsideParcels = await prisma.outsideParcel.findMany({
+    where: { workspaceId },
+    orderBy: { createdAt: "desc" },
+    include: { payout: { select: { externalId: true } } },
+  });
+  // Personal parcels the courier has yet to pay out. Its balance includes them
+  // once delivered, so it has to be asked which are; there are never many.
+  const heldPersonal = new Map<string, string>();
   await Promise.all(
     couriers
       .filter((c) => c.apiKeyEnc)
       .map(async (c) => {
         const creds = await loadCourierCredentials(c.id);
         if (!creds) return;
-        const res = await getBalance(creds);
+        const waiting = outsideParcels
+          .filter((p) => p.courierId === c.id && p.kind === "PERSONAL" && !p.payoutId)
+          .slice(0, 20);
+        const [res] = await Promise.all([
+          getBalance(creds),
+          ...waiting.map(async (p) => {
+            const status = await statusByConsignment(creds, p.consignmentId);
+            if (status.ok) heldPersonal.set(p.id, status.data.trim().toLowerCase());
+          }),
+        ]);
         if (res.ok) liveBalances.set(c.id, Number(res.data.current_balance));
       }),
   );
@@ -138,6 +156,8 @@ export default async function CouriersPage({
       inTransitValue: 0,
       awaitingApprovalValue: 0,
       awaitingApprovalCount: 0,
+      outside: [],
+      personalHeld: 0,
     };
     accounts.set(id, fresh);
     return fresh;
@@ -230,15 +250,48 @@ export default async function CouriersPage({
       { codFeePercent: Number(c.codFeePercent), codFeeBase: c.codFeeBase },
     ]),
   );
+  const canTreasury = can(access.role, "treasury", "full", access.permissions);
   const rows = [...accounts.values()]
-    .map((a) => ({
-      ...a,
-      expected: expectedCourierBalance(
-        a.holding.map((p) => ({ codAmount: p.cod, deliveryCost: p.deliveryCost })),
-        feeRules.get(a.id),
-      ),
-      inTransitValue: round2(a.inTransitValue),
-    }))
+    .map((a) => {
+      const rules = feeRules.get(a.id);
+      const own = a.holding.map((p) => ({ codAmount: p.cod, deliveryCost: p.deliveryCost }));
+      const expected = expectedCourierBalance(own, rules);
+      const mine = outsideParcels.filter((p) => p.courierId === a.id);
+      const held = mine.flatMap((p) => {
+        const status = heldPersonal.get(p.id) ?? "";
+        const delivered = /delivered/.test(status);
+        if (!delivered && !status.startsWith("cancel")) return [];
+        return [
+          {
+            codAmount: delivered ? Number(p.codAmount ?? 0) : 0,
+            deliveryCost: Number(p.deliveryCharge ?? 0),
+          },
+        ];
+      });
+      return {
+        ...a,
+        expected,
+        // The fee is charged on the whole balance, so theirs is what the
+        // balance gains by including them, not a sum of its own.
+        personalHeld: round2(expectedCourierBalance([...own, ...held], rules) - expected),
+        inTransitValue: round2(a.inTransitValue),
+        outside: canTreasury
+          ? mine.map((p) => ({
+              id: p.id,
+              consignmentId: p.consignmentId,
+              personal: p.kind === "PERSONAL",
+              recipientName: p.recipientName,
+              note: p.note,
+              cod: p.codAmount === null ? null : Number(p.codAmount),
+              charge: p.deliveryCharge === null ? null : Number(p.deliveryCharge),
+              chargeGuessed: p.deliveryCharge !== null && !p.chargeConfirmed,
+              ownerDue: p.codAmount === null ? null : ownerDue(p, rules),
+              payout: p.payout?.externalId ?? null,
+              inTreasury: p.inTreasury,
+            }))
+          : [],
+      };
+    })
     .filter((a) => a.holding.length > 0 || a.inTransit.length > 0 || a.id !== UNASSIGNED);
 
   return (
@@ -260,6 +313,7 @@ export default async function CouriersPage({
         slug={slug}
         accounts={rows}
         canEdit={can(access.role, "sales", "edit", access.permissions)}
+        canTreasury={canTreasury}
       />
     </div>
   );

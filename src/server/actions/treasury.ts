@@ -117,6 +117,7 @@ export async function deleteTreasuryEntry(
       internalPurchaseId: true,
       distributionId: true,
       boostSpendId: true,
+      courierPayoutId: true,
     },
   });
   if (!entry) return { ok: false, error: "Entry not found" };
@@ -154,6 +155,13 @@ export async function deleteTreasuryEntry(
     return {
       ok: false,
       error: "This entry came from a treasury-funded boost spend — delete that spend entry instead",
+    };
+  }
+
+  if (entry.courierPayoutId) {
+    return {
+      ok: false,
+      error: "This entry balances a courier payout — if a parcel in it wasn't the shop's, mark it personal on the Courier balance page instead",
     };
   }
 

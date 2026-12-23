@@ -18,6 +18,14 @@ import {
 import { newActivityGroup, recordActivity } from "@/lib/activity";
 import { loadCourierCredentials } from "@/lib/courier-credentials";
 import { getPayment, listPayments } from "@/lib/steadfast";
+import {
+  orderShare,
+  planOutsideParcels,
+  settleIdentifiedParcels,
+  traceOldPayout,
+  writeOutsideParcels,
+} from "@/lib/courier-payouts";
+import { outsideShare } from "@/lib/outside-parcels";
 import type { ActionFailure } from "@/lib/form";
 import { round2 } from "@/lib/money";
 
@@ -338,8 +346,10 @@ export type PayoutImportResult =
       ok: true;
       imported: number;
       alreadyKnown: number;
-      /** Consignments the courier paid for that no order here matches. */
+      /** Paid for, no order here, and nobody has said whose. Left out of the treasury. */
       unmatched: string[];
+      /** Parcels known to be personal, and left out for that reason. */
+      personal: string[];
       /**
        * Parcels the courier settled for something other than this app expected.
        * Reported, never applied: recording one moves an order's profit and its
@@ -417,7 +427,6 @@ export async function importCourierPayouts(
 
   const known = await prisma.courierPayout.findMany({
     where: { courierId: courier.id },
-    select: { externalId: true, consignmentIds: true },
   });
   const seen = new Set(known.map((k) => k.externalId));
 
@@ -440,6 +449,14 @@ export async function importCourierPayouts(
     })) as unknown as DepositableOrder[];
     for (const order of orders) await bankOrderCash(gate.access, order);
   }
+  // Banked orders whose parcel had been waiting for an explanation hand their
+  // money over from the payout's difference; whatever still has no order in an
+  // older payout gets listed, so it can be explained too.
+  await settleIdentifiedParcels(courier.id, courier.name);
+  for (const payout of known) {
+    const traced = await traceOldPayout(payout, courier.name, creds);
+    if (!traced.ok) return { ok: false, error: traced.error };
+  }
   if (known.length > 0) revalidateCashPaths(slug);
 
   // Oldest first, so the parcels of an early payout are banked before a later
@@ -450,6 +467,7 @@ export async function importCourierPayouts(
     .sort((a, b) => (a.paid_at ?? a.created_at ?? "").localeCompare(b.paid_at ?? b.created_at ?? ""));
 
   const unmatched: string[] = [];
+  const personal: string[] = [];
   /** Parcels the courier settled for something other than this app expected. */
   const collectionGaps: {
     trackingId: string;
@@ -484,8 +502,10 @@ export async function importCourierPayouts(
       include: DEPOSIT_INCLUDE,
       orderBy: { date: "asc" },
     });
-    const found = new Set(orders.map((o) => o.courierTrackingId));
-    for (const id of consignmentIds) if (!found.has(id)) unmatched.push(id);
+    // Money for parcels with no order: an owner's own, or one nobody has
+    // explained yet. Neither is the shop's until somebody says so.
+    const outside = await planOutsideParcels(courier.id, detail.data, orders);
+    for (const p of outside) (p.kind === "PERSONAL" ? personal : unmatched).push(p.consignmentId);
 
     /**
      * What the courier says it collected, parcel by parcel, against what this
@@ -541,16 +561,10 @@ export async function importCourierPayouts(
     // assumed into it. Whatever it doesn't cover ends up in the difference,
     // which is the line that keeps the ledger equal to the bank either way.
     const ordersTotal = round2(
-      orders.reduce((sum, o) => {
-        const totals = computeOrderTotals(o);
-        const base =
-          o.status === "CANCELLED"
-            ? Number(o.cancelledCollected)
-            : totals.invoicedTotal - totals.collectionShortfall;
-        return sum + codCollectable(o.paymentMethod, base) - deliveryCostCharged(o, totals);
-      }, 0) - Number(detail.data.charges),
+      orders.reduce((sum, o) => sum + orderShare(o).share, 0) - Number(detail.data.charges),
     );
-    const difference = round2(Number(detail.data.total) - ordersTotal);
+    const outsideTotal = round2(outside.reduce((sum, p) => sum + outsideShare(p), 0));
+    const difference = round2(Number(detail.data.total) - ordersTotal - outsideTotal);
 
     /**
      * What the courier billed for carrying these parcels, against what this
@@ -572,7 +586,8 @@ export async function importCourierPayouts(
     const deliveryBilled = round2(
       orders.reduce((s, o) => s + deliveryCostCharged(o, computeOrderTotals(o)), 0),
     );
-    const deliveryGap = round2(deliveryBilled - Number(detail.data.due_bills));
+    const outsideDelivery = outside.reduce((s, p) => s + p.deliveryCharge, 0);
+    const deliveryGap = round2(deliveryBilled + outsideDelivery - Number(detail.data.due_bills));
 
     const group = newActivityGroup();
     const paidAt = detail.data.paid_at
@@ -606,11 +621,22 @@ export async function importCourierPayouts(
           ordersTotal,
         },
       });
+      await writeOutsideParcels(tx, row, outside, false);
+      // Marked personal before the payout, and since given an order: the order
+      // carries the money, so the mark has nothing left to say.
+      await tx.outsideParcel.deleteMany({
+        where: {
+          courierId: courier.id,
+          payoutId: null,
+          consignmentId: { in: orders.flatMap((o) => o.courierTrackingId ?? []) },
+        },
+      });
       if (Math.abs(difference) >= 0.01) {
         const outward = difference < 0;
         await tx.treasuryEntry.create({
           data: {
             workspaceId,
+            courierPayoutId: row.id,
             type: outward ? "OUT" : "IN",
             amount: Math.abs(difference),
             source: `${courier.name} payout difference`,
@@ -624,6 +650,9 @@ export async function importCourierPayouts(
               (Math.abs(deliveryGap) >= 0.01
                 ? ` ৳${Math.abs(deliveryGap)} of it is delivery charges: this app billed ` +
                   `৳${deliveryBilled} against the courier's ৳${detail.data.due_bills}.`
+                : "") +
+              (outside.length > 0
+                ? ` ৳${outsideTotal} for ${outside.length} parcel(s) with no order here is left out.`
                 : ""),
             date: paidAt ?? new Date(),
           },
@@ -639,7 +668,10 @@ export async function importCourierPayouts(
       entityLabel: `${courier.name} · ${detail.data.payment_id}`,
       summary:
         `Payout imported — ৳${detail.data.total} for ${orders.length} parcel(s)` +
-        (Math.abs(difference) >= 0.01 ? `, ৳${Math.abs(difference)} difference recorded` : ""),
+        (Math.abs(difference) >= 0.01 ? `, ৳${Math.abs(difference)} difference recorded` : "") +
+        (outside.length > 0
+          ? `, ৳${outsideTotal} left out for ${outside.length} parcel(s) with no order`
+          : ""),
       groupId: group,
     });
 
@@ -660,6 +692,7 @@ export async function importCourierPayouts(
     imported: imported.length,
     alreadyKnown: seen.size,
     unmatched,
+    personal,
     collectionGaps,
     payouts: imported,
   };
