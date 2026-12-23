@@ -20,6 +20,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { DataTable, type Column } from "@/components/ui/data-table";
+import { PersonalParcels, type OutsideParcelRow } from "@/components/sales/personal-parcels";
 import { cn } from "@/lib/utils";
 import { formatMoney as money } from "@/lib/money";
 import { Stamp } from "@/components/ui/stamp";
@@ -60,6 +61,10 @@ export type CourierAccount = {
   /** COD the courier reports as delivered but has not approved yet. */
   awaitingApprovalValue: number;
   awaitingApprovalCount: number;
+  /** Parcels on this account with no order here. Empty for anyone who can't see the treasury. */
+  outside: OutsideParcelRow[];
+  /** Delivered personal parcels the courier is holding: in its balance, not the shop's. */
+  personalHeld: number;
 };
 
 
@@ -75,10 +80,13 @@ export function CourierReconciliation({
   slug,
   accounts,
   canEdit,
+  canTreasury,
 }: {
   slug: string;
   accounts: CourierAccount[];
   canEdit: boolean;
+  /** Deciding whose money a parcel was moves the treasury, so it needs that access. */
+  canTreasury: boolean;
 }) {
   const router = useRouter();
   const [actual, setActual] = useState<Record<string, string>>({});
@@ -138,9 +146,12 @@ export function CourierReconciliation({
     // has never heard of is the one thing an import cannot reconcile by itself.
     if (res.unmatched.length > 0) {
       toast.warning(
-        `${res.unmatched.length} parcel(s) in those payouts aren't in this app: ${res.unmatched.join(", ")}`,
+        `${res.unmatched.length} parcel(s) in those payouts aren't in this app, so their money was left out of the treasury: ${res.unmatched.join(", ")}. Say whose they are under Personal parcels.`,
         { duration: 15000 },
       );
+    }
+    if (res.personal.length > 0) {
+      toast.success(`${res.personal.length} personal parcel(s) kept out of the shop's money`);
     }
     router.refresh();
   }
@@ -375,7 +386,7 @@ export function CourierReconciliation({
         const diff =
           actualNum === null || a.awaitingApprovalCount > 0
             ? null
-            : Math.round((actualNum - a.expected) * 100) / 100;
+            : Math.round((actualNum - a.expected - a.personalHeld) * 100) / 100;
         // Three different things live in `holding`, and the line under the
         // total has to add up to what's in the table below it.
         const delivered = a.holding.filter((p) => p.status !== "CANCELLED").length;
@@ -521,6 +532,13 @@ export function CourierReconciliation({
                 </div>
               </div>
 
+              {a.personalHeld !== 0 && (
+                <p className="text-xs text-muted-foreground">
+                  Their balance also has{" "}
+                  <span className="font-medium tabular-nums">{money(a.personalHeld)}</span> of
+                  personal parcels, already allowed for in the difference.
+                </p>
+              )}
               {a.inTransit.length > 0 && (
                 <p className="text-xs text-muted-foreground">
                   Plus {a.inTransit.length} parcel(s) still on the way, worth{" "}
@@ -530,6 +548,9 @@ export function CourierReconciliation({
               )}
             </CardHeader>
             <CardContent className="space-y-4">
+              {canTreasury && a.apiConnected && (
+                <PersonalParcels slug={slug} courierId={a.id} courierName={a.name} rows={a.outside} />
+              )}
               <DataTable
                 rows={a.holding}
                 rowKey={(p) => p.id}

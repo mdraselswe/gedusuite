@@ -107,6 +107,7 @@ export default async function TreasuryPage({
     fromPurchase: !!e.purchaseId || !!e.internalPurchaseId,
     fromDistribution: !!e.distributionId,
     fromBoost: !!e.boostSpendId,
+    fromPayout: !!e.courierPayoutId,
   }));
 
   // Paid for, not banked yet: sitting in the courier's app until it remits, or
