@@ -411,6 +411,7 @@ export function TreasuryManager({
     if (!res.ok) return toast.error(res.error);
     toast.success("Entry added");
     (e.target as HTMLFormElement).reset();
+    setAmount("");
     setEntryDate(toDhakaInputValue(new Date()));
     setPartnerId(NONE);
     router.refresh();
@@ -1021,6 +1022,7 @@ export function TreasuryManager({
               </div>
               <Field name="amount" label="Amount" error={formError} required>
                 <MoneyInput
+                  name="amount"
                   min="0"
                   required
                   value={amount}
@@ -1029,6 +1031,7 @@ export function TreasuryManager({
               </Field>
               <Field name="date" label="Date" error={formError} required>
                 <Input
+                  name="date"
                   type="datetime-local"
                   required
                   value={entryDate}
@@ -1036,7 +1039,7 @@ export function TreasuryManager({
                 />
               </Field>
               <Field name="source" label="Source" error={formError} hint="What this money was for" required>
-                <Input required placeholder="Sales, Rent, …" />
+                <Input name="source" required placeholder="Sales, Rent, …" />
               </Field>
               <div className="space-y-2">
                 <Label>Partner (optional)</Label>
@@ -1062,7 +1065,7 @@ export function TreasuryManager({
                 </Select>
               </div>
               <Field name="note" label="Note" error={formError}>
-                <Input />
+                <Input name="note" />
               </Field>
               <div className="space-y-3 sm:col-span-3">
                 <FormError error={formError} />
@@ -1167,6 +1170,7 @@ export function TreasuryManager({
               required
             >
               <MoneyInput
+                name="amount"
                 min="0"
                 required
                 value={distAmount}
@@ -1175,6 +1179,7 @@ export function TreasuryManager({
             </Field>
             <Field name="date" label="Date" required>
               <Input
+                name="date"
                 type="datetime-local"
                 required
                 value={distDate}
