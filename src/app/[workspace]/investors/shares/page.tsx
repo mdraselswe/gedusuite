@@ -14,6 +14,7 @@ import { Fold } from "@/components/investors/bits";
 import { DraftCard, DraftForm, HolderForm, Offers, OpenSharesForm } from "@/components/investors/share-forms";
 import { bn } from "@/lib/investors/contract-kinds";
 import { PRIOR_LABEL, SHARE_EVENT_LABEL } from "@/lib/investors/labels";
+import { ownersDistributable } from "@/lib/investors/owner-view";
 import { investorPage } from "@/lib/investors/page-access";
 import { readPoolNow } from "@/lib/investors/pool-write";
 import { checkSheet } from "@/lib/investors/screen";
@@ -31,7 +32,7 @@ export default async function SharesPage({ params, searchParams }: {
   if (!ws.sharesEnabled) redirect(`/${slug}/investors`);
   const canManage = access.role === "OWNER";
   const [s, now] = await Promise.all([shareScreen(access.workspaceId, (await searchParams).day), readPoolNow(access.workspaceId)]);
-  const sheet = await checkSheet(now);
+  const [sheet, owners] = await Promise.all([checkSheet(now), ownersDistributable(access.workspaceId, now.view)]);
 
   return (
     <div className="space-y-6">
@@ -45,7 +46,7 @@ export default async function SharesPage({ params, searchParams }: {
           <StatGrid>
             <StatTile label="মোট share" value={count(s.total)} />
             <StatTile label="মালিক" value={bn(s.people.filter((p) => p.shares > 0).length)} />
-            <StatTile label="মালিকদের না-তোলা লাভ" value={s.prior} tone={toneForBalance(s.prior)} sub="ট্রেজারির পাতা থেকে বণ্টন হয়" />
+            <StatTile label="মালিকদের না-তোলা লাভ" value={s.prior} tone={toneForBalance(s.prior)} sub={<>চলমান অর্ডারসহ। এখন বণ্টন করা যাবে <Money value={Math.max(0, owners.distributable)} />, ট্রেজারির পাতা থেকে</>} />
           </StatGrid>
           <Card>
             <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 space-y-0">

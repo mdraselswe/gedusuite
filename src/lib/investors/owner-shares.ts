@@ -48,7 +48,7 @@ async function investorsUpTo(workspaceId: string, day: string): Promise<bigint> 
     include: { periods: { orderBy: { seq: "asc" }, include: { shares: { orderBy: { id: "asc" } } } }, contracts: true },
   });
   const batches = await loadBatches(workspaceId);
-  let total = batches ? batchShare(batches, day, batches.today) : ZERO;
+  let total = batches ? batchShare(batches, day, batches.today, { accrued: true }) : ZERO;
   for (const pool of pools) {
     if (pool.closedDay && pool.closedDay <= day) {
       total += sumPaisa(pool.contracts.map((c) => toPaisa((c.frozenEntitled ?? 0).toString())));

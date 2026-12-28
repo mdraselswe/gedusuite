@@ -321,6 +321,8 @@ export function contractDocument(p: ContractPaper): Doc {
     { t: "box", text: "আমি বুঝেছি যে এটি ব্যবসায় বিনিয়োগ। লাভ হতে পারে, লসও হতে পারে। লাভের বা আসল টাকা ফেরতের কোনো গ্যারান্টি আমাকে দেওয়া হয়নি। চুক্তিটি পড়ে ও বুঝে, নিজের ইচ্ছায় সই করছি।" },
     { t: "sign", people: [{ role: "বিনিয়োগকারীর আলাদা সই", name: p.investor.name }] },
   );
+  // Nobody should sign a page that says nothing of what they are signing.
+  blocks.push({ t: "break" });
   clause(
     "সই",
     para("দুই পক্ষ চুক্তির সব ধারা পড়ে ও বুঝে দুই সাক্ষীর সামনে সই করলেন। চুক্তির দুটি মূল কপি, এক পক্ষের কাছে একটি করে থাকবে।"),

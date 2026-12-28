@@ -299,6 +299,30 @@ describe("beside a pool", () => {
   });
 });
 
+describe("an order still on the road", () => {
+  it("is estimated once: the batch's part first, the pool shares the rest", async () => {
+    await start(400000);
+    const early = await join("চালান", 10000, 40);
+    const pooled = await shop.join("পুল", 100000);
+    onDay("2027-01-02");
+    must(await buy(early.id, 100));
+    // 100 of theirs at 200, nothing paid yet: 10,000 to come, 4,000 of it theirs.
+    const o = await shop.sell("2027-01-02", 10000, false, 100);
+    const view = (await loadPool(shop.ws))!;
+    const share = await prisma.poolPeriodShare.findFirstOrThrow({ where: { contractId: pooled.id }, include: { period: true } });
+    const part = Number(share.capital) / (Number(share.capital) + Number(share.period.ownersCapital));
+    const estimate = fromPaisa(view.accrued.get(pooled.id)!);
+    expect(estimate).toBeCloseTo(6000 * part * 0.5, 1);
+    expect((await at(early.id)).accrued).toBe(4000);
+    expect(fromPaisa(reconcileNow(view, await extraHoldings(shop.ws)).unexplained)).toBe(0);
+    expect((await ownersDistributable(shop.ws)).investorShare).toBeCloseTo(4000 + estimate, 2);
+    // Finishing it makes the estimate the figure.
+    await shop.finish(o, 20000);
+    expect((await shop.at(pooled.id)).total).toBe(estimate);
+    expect(fromPaisa(reconcileNow((await loadPool(shop.ws))!, await extraHoldings(shop.ws)).unexplained)).toBe(0);
+  });
+});
+
 describe("around it", () => {
   it("the shop's own pages leave a batch's goods alone, and a mistake can be undone", async () => {
     await start();

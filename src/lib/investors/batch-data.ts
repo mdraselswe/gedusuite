@@ -153,8 +153,8 @@ export function batchAt(b: Batches, contractId: string, asOf = b.today, to = asO
 const each = (b: Batches | null, pick: (c: BatchContract) => bigint) => sumPaisa((b?.contracts ?? []).map(pick));
 
 /** Everything batch investors have earned or lost on goods dealt with up to a day. */
-export const batchShare = (b: Batches | null, to: string, asOf: string, o: { negligence?: boolean } = {}) =>
-  each(b, (c) => (c.startDay! > to ? ZERO : batchAt(b!, c.id, asOf, to, o).total));
+export const batchShare = (b: Batches | null, to: string, asOf: string, o: { negligence?: boolean; accrued?: boolean } = {}) =>
+  each(b, (c) => (c.startDay! > to ? ZERO : batchAt(b!, c.id, asOf, to, o)[o.accrued ? "accrued" : "total"]));
 
 /** The same, or what it will be if every running order ends well: whichever is more. */
 export const batchShareAtMost = (b: Batches | null) =>

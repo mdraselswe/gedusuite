@@ -471,8 +471,16 @@ export async function poolAt(b: Books, pool: LoadedPool, asOf: string): Promise<
       before.ownersOnly + sumPaisa(profits.map((p) => p.ownersOnly)),
     before: before.accrued - dec(pool.profitBefore),
   };
+  // A running order counts whole in `accrued`, which the reconciliation needs.
+  // What a batch investor will take of it is not the pool's to share.
+  const coming = rows.map((r) => {
+    const to = r.toDay && r.toDay < asOf ? r.toDay : asOf;
+    if (!b.batches || r.fromDay > to) return ZERO;
+    const upTo = (day: string) => batchShare(b.batches, day, asOf, { accrued: true }) - batchShare(b.batches, day, asOf);
+    return upTo(to) - upTo(addDays(r.fromDay, -1));
+  });
   const accrued = poolEntitlements(
-    eras.map((e, i) => ({ ...e, profit: profits[i].accrued })),
+    eras.map((e, i) => ({ ...e, profit: profits[i].accrued - coming[i] })),
     money,
   );
   return {

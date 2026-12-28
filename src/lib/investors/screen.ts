@@ -96,8 +96,8 @@ export async function poolScreen(now: PoolNowData) {
     ownersUndrawn: view ? fromPaisa(view.standing.owners.undrawn) : 0,
     claimBps: view ? totalClaimBps(parts, view.standing.owners.capital) : 0,
     people,
-    /** What it would take if every investor asked for everything today. */
-    risk: { need: round2(people.reduce((s, p) => s + p.value, 0) + due), cash: round2(books.treasury - held) },
+    /** What it would take if every investor and lender asked for everything today. */
+    risk: { need: round2(people.reduce((s, p) => s + p.value, 0) + due + (now.extra.batchInvestors ?? 0) + (now.extra.debts ?? 0)), cash: round2(books.treasury - held) },
     held,
     exitDue: due,
     problems,

@@ -178,7 +178,7 @@ export default async function PoolPage({ params }: { params: Promise<{ workspace
               <TableBody>
                 {s.periods.map((p) => (
                   <TableRow key={p.seq}>
-                    <TableCell>{bn(p.from)} – {p.to ? bn(p.to) : "চলছে"}</TableCell>
+                    <TableCell>{p.to && p.to < p.from ? "একই দিনে আবার বদলেছে" : `${bn(p.from)} – ${p.to ? bn(p.to) : "চলছে"}`}</TableCell>
                     <TableCell>{p.reason}</TableCell>
                     <TableCell className="text-right">{bn((p.ownersBps / 100).toFixed(2))}%</TableCell>
                     <TableCell className="text-right">

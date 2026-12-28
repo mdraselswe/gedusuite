@@ -87,7 +87,8 @@ export default async function SettlementPage({ params }: {
           </CardContent>
         </Card>
       </div>
-      {snap.periods.map((p) => (
+      {/* Two changes on one day leave a period with no day in it. */}
+      {snap.periods.filter((p) => p.from <= p.to).map((p) => (
         <Card key={p.from}>
           <CardHeader>
             <CardTitle className="text-base">{p.batch ? "চালান" : "অনুপাত-পর্ব"} {bn(p.from)} – {bn(p.to)}</CardTitle>
@@ -95,7 +96,7 @@ export default async function SettlementPage({ params }: {
           <CardContent className="space-y-4">
             <p className="text-sm text-muted-foreground">
               তাঁর মূলধন <Money value={p.capital} exact />{!p.batch && <>, সবার মোট <Money value={p.totalCapital} exact /></>}।
-              লাভের ভাগ {p.batch ? "এই চালানের লাভের" : p.rateOf === "TOTAL" ? "মোট লাভের" : "নিজের অংশের লাভের"} {bn(p.rateBps / 100)}%।
+              লাভের ভাগ {p.batch ? "এই চালানের লাভের" : p.rateOf === "TOTAL" ? "মোট লাভের" : "নিজের অংশের লাভের"} {bn(p.rateBps / 100)}%।{" "}
               {p.batch ? "লস হলে পুরোটা তাঁর মূলধন থেকে।" : "লস হলে মূলধনের অনুপাতে।"}
             </p>
             {p.goods && <GoodsTable goods={p.goods} />}

@@ -69,6 +69,7 @@ export function statementPaper(h: PaperHead, s: StatementFigures): Doc {
     p(`চুক্তি ${h.contractNumber} · হিসাব নম্বর ${bn(s.cycle)} · ${bnDay(s.asOf)} পর্যন্ত`),
   ];
   for (const e of s.snapshot.periods) {
+    if (e.from > e.to) continue;
     const share = pc2(shareBps(toPaisa(e.capital), toPaisa(e.totalCapital)));
     const loss = e.profit < 0;
     if (e.goods?.length) {
