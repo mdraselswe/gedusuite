@@ -94,6 +94,7 @@ export function InvestorList({ slug, rows, canManage }: { slug: string; rows: Ro
 
 const PARTS: { key: Switch; label: string; hint: string }[] = [
   { key: "investorsEnabled", label: "Investor", hint: "মুদারাবা পুল, চুক্তিপত্র, হিসাবের চক্র" },
+  { key: "sharesEnabled", label: "কোম্পানির share", hint: "মালিকানা পূর্ণসংখ্যার share-এ, নতুন মালিক, বেচাকেনা" },
 ];
 
 export function InvestorSettings({ slug, code, pool, on }: {

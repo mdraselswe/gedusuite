@@ -17,6 +17,7 @@ import { failed, type ActionFailure } from "@/lib/form";
 import { diffFields, recordActivity } from "@/lib/activity";
 import { dhakaDateField } from "@/lib/date-field";
 import { round2 } from "@/lib/money";
+import { sharesRule } from "@/lib/investors/share-write";
 import { capitalEventTxn, earmarkWarning, partnerMoneyRefusal } from "@/lib/investors/pool-guards";
 
 export type ActionResult = { ok: true } | ActionFailure | { ok: false; error: string; field?: string; confirm: true };
@@ -27,6 +28,8 @@ const PartnerSchema = z.object({
   profitSharePercent: z.coerce.number().min(0).max(100),
   notes: z.string().trim().max(300).optional().or(z.literal("")),
 });
+
+const SHARES_RULE = "মালিকানা এখন share-এ লেখা আছে। % হাতে বদলানো যায় না, শেয়ারের পাতা থেকে share দিন বা বেচুন।";
 
 export async function createPartner(
   slug: string,
@@ -45,6 +48,7 @@ export async function createPartner(
     return failed(parsed.error);
   }
   const d = parsed.data;
+  if (d.profitSharePercent > 0 && (await sharesRule(workspaceId))) return { ok: false, error: SHARES_RULE };
 
   // The selected user must be a member of this workspace.
   const membership = await prisma.membership.findFirst({
@@ -101,6 +105,9 @@ export async function updatePartner(
       user: { select: { name: true, email: true } },
     },
   });
+  if (before && Number(before.profitSharePercent) !== percent && (await sharesRule(gate.access.workspaceId))) {
+    return { ok: false, error: SHARES_RULE };
+  }
   const res = await prisma.partner.updateMany({
     where: { id, workspaceId: gate.access.workspaceId },
     data: { profitSharePercent: percent, notes },
@@ -158,6 +165,9 @@ export async function deletePartner(slug: string, id: string): Promise<ActionRes
   });
   if (!partner) return { ok: false, error: "Partner not found" };
 
+  if (await prisma.shareholder.findUnique({ where: { partnerId: id }, select: { id: true } })) {
+    return { ok: false, error: "ইনি কোম্পানির মালিক হিসেবে খাতায় আছেন, তাই মোছা যায় না" };
+  }
   const c = partner._count;
   if (c.txns > 0) {
     // Named separately because a deposit is the one that moves the treasury

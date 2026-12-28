@@ -28,9 +28,16 @@ export default async function InvestorsPage({ params }: { params: Promise<{ work
         icon={<HandCoins />} color="indigo" title="Investor" count={rows.length}
         action={
           ws.investorsEnabled && (
-            <Link href={`/${slug}/investors/pool`} className={buttonVariants({ variant: "outline", size: "sm" })}>
-              পুল ও হিসাব
-            </Link>
+            <div className="flex flex-wrap gap-2">
+              <Link href={`/${slug}/investors/pool`} className={buttonVariants({ variant: "outline", size: "sm" })}>
+                পুল ও হিসাব
+              </Link>
+              {ws.sharesEnabled && (
+                <Link href={`/${slug}/investors/shares`} className={buttonVariants({ variant: "outline", size: "sm" })}>
+                  কোম্পানির share
+                </Link>
+              )}
+            </div>
           )
         }
       />
@@ -40,7 +47,7 @@ export default async function InvestorsPage({ params }: { params: Promise<{ work
       {canManage && (
         <InvestorSettings
           slug={slug} code={ws.investorCode} pool={poolSettingsOf(ws.poolSettings)}
-          on={{ investorsEnabled: ws.investorsEnabled }}
+          on={{ investorsEnabled: ws.investorsEnabled, sharesEnabled: ws.sharesEnabled }}
         />
       )}
     </div>

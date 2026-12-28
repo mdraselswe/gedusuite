@@ -14,12 +14,12 @@ import {
   treasuryBalance,
 } from "@/lib/finance";
 import { businessMoneyPosition } from "@/lib/business-position";
-import { splitByShare } from "@/lib/profit-share";
 import { dhakaDayEnd, dhakaDayStart, dhakaMonthStart, dhakaToday } from "@/lib/dhaka-time";
 import { computeOrderTotals, orderNetProfit } from "@/lib/orders";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { PartnerShareTable } from "@/components/dashboard/partner-share-table";
 import { ownersDistributable } from "@/lib/investors/owner-view";
+import { ownerShares } from "@/lib/investors/owner-shares";
 import { PageHeader } from "@/components/ui/page-header";
 import { buttonVariants } from "@/components/ui/button";
 import { StatGrid, StatTile } from "@/components/ui/stat-tile";
@@ -171,21 +171,18 @@ export default async function DashboardPage({
     // Split across EVERY partner, then narrowed to the viewer: a plain PARTNER
     // seeing only their own row must still be paid out of the same whole, or
     // their share would be normalized against themselves and read as 100%.
-    const cuts = splitByShare(
-      partners.map((p) => ({
-        userId: p.userId,
-        name: p.user.name ?? p.user.email,
-        percent: Number(p.profitSharePercent),
-      })),
+    const { cuts, shares } = await ownerShares(workspaceId, {
+      kind: "LEFT",
       // What is left to hand out, not the lifetime total. Splitting netProfit
       // showed a partner the same "your share" every month however much of it
       // they had already been paid — a figure that only ever went up, for money
       // that had already left.
-      owners.distributable,
-    );
+      amount: owners.distributable,
+    });
     const visible = new Set(scoped.map((p) => p.userId));
     partnerShares = cuts
-      .filter((c) => visible.has(c.userId))
+      // Owners without a login belong in the whole list, never in a partner's own.
+      .filter((c) => (c.userId ? visible.has(c.userId) : shares && access?.role !== "PARTNER"))
       .map((c) => ({ name: c.name, percent: c.effectivePercent, amount: c.amount }));
   }
 

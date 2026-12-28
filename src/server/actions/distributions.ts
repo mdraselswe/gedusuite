@@ -11,14 +11,14 @@ import {
   treasuryBalance,
 } from "@/lib/finance";
 import { ConcurrentWrite, runSerializable } from "@/lib/tx";
-import { beyondDistributableProfit, splitByShare } from "@/lib/profit-share";
+import { beyondDistributableProfit } from "@/lib/profit-share";
 import { failed, type ActionFailure } from "@/lib/form";
 import { recordActivity } from "@/lib/activity";
 import { dhakaDateField } from "@/lib/date-field";
 import { round2 } from "@/lib/money";
 import { assertOwnersMay, poolStamp } from "@/lib/investors/owner-view";
 import { PoolRefused } from "@/lib/investors/pool-change";
-
+import { ownerShares } from "@/lib/investors/owner-shares";
 
 export type ActionResult =
   | { ok: true }
@@ -61,16 +61,12 @@ export async function createDistribution(
   }
   const d = parsed.data;
 
-  const partners = await prisma.partner.findMany({
-    where: { workspaceId, profitSharePercent: { gt: 0 } },
-    select: {
-      id: true,
-      profitSharePercent: true,
-      // For the history line: a distribution is remembered by who got what.
-      user: { select: { name: true, email: true } },
-    },
-  });
-  if (partners.length === 0) {
+  const stamp = await prisma.$transaction((tx) => poolStamp(tx, workspaceId));
+  // Normalization and the rounding remainder both live behind ownerShares — the
+  // screens that tell an owner what their share is call the same function, so
+  // what they read and what they're paid can't drift apart.
+  const { cuts, shares } = await ownerShares(workspaceId, { kind: "PAY", amount: d.amount });
+  if (!cuts.some((c) => c.percent > 0)) {
     return { ok: false, error: "No partners have a profit share set" };
   }
 
@@ -88,7 +84,6 @@ export async function createDistribution(
   //
   // Investors come before any of that: their undrawn profit and money only
   // being held are not the owners' to hand out, confirmed or not.
-  const stamp = await prisma.$transaction((tx) => poolStamp(tx, workspaceId));
   let owners: Awaited<ReturnType<typeof assertOwnersMay>>["owners"];
   try {
     ({ owners } = await assertOwnersMay(workspaceId, d.amount));
@@ -141,14 +136,6 @@ export async function createDistribution(
     return { ok: false, confirm: true, error: warnings.join(" ") };
   }
 
-  // Normalization and the rounding remainder both live in splitByShare now —
-  // the screens that tell a partner what their share is call the same function,
-  // so what they read and what they're paid can't drift apart.
-  const cuts = splitByShare(
-    partners.map((p) => ({ partnerId: p.id, percent: Number(p.profitSharePercent) })),
-    d.amount,
-  );
-
   // Both rows say "Profit distribution". When it wasn't one, the note says so —
   // otherwise the ledger records a withdrawal of capital under a name that
   // claims the business earned it.
@@ -189,6 +176,12 @@ export async function createDistribution(
     const profitPortion = Math.max(0, round2(d.amount - beyondProfit));
     for (const cut of cuts) {
       if (cut.amount <= 0) continue;
+      if (shares) {
+        await tx.ownerPayout.create({ data: { workspaceId, distributionId: distribution.id, shareholderId: cut.id, amount: cut.amount } });
+      }
+      // An owner without a login has no partner ledger; the line above is theirs.
+      const partnerId = cut.partnerId;
+      if (!partnerId) continue;
       if (beyondProfit > 0 && profitPortion > 0) {
         // Split proportionally so profit part stays profit and capital part is tracked as capital withdrawal
         const profitAmount = round2((cut.amount * profitPortion) / d.amount);
@@ -198,7 +191,7 @@ export async function createDistribution(
           await tx.partnerTxn.create({
             data: {
               workspaceId,
-              partnerId: cut.partnerId,
+              partnerId,
               type: "WITHDRAWAL",
               amount: profitAmount,
               purpose: "Profit distribution",
@@ -212,7 +205,7 @@ export async function createDistribution(
           await tx.partnerTxn.create({
             data: {
               workspaceId,
-              partnerId: cut.partnerId,
+              partnerId,
               type: "WITHDRAWAL",
               amount: capitalAmount,
               purpose: "Distribution (beyond profit)",
@@ -226,7 +219,7 @@ export async function createDistribution(
         await tx.partnerTxn.create({
           data: {
             workspaceId,
-            partnerId: cut.partnerId,
+            partnerId,
             type: "WITHDRAWAL",
             amount: cut.amount,
             purpose: beyondProfit > 0 ? "Distribution (beyond profit)" : "Profit distribution",
@@ -257,10 +250,7 @@ export async function createDistribution(
       `Distributed ৳${d.amount} — ` +
       cuts
         .filter((c) => c.amount > 0)
-        .map((c) => {
-          const p = partners.find((x) => x.id === c.partnerId);
-          return `${p?.user.name ?? p?.user.email ?? "partner"} ৳${c.amount}`;
-        })
+        .map((c) => `${c.name} ৳${c.amount}`)
         .join(", ") +
       (beyondProfit > 0 ? ` (৳${beyondProfit} beyond profit)` : ""),
   });

@@ -8,6 +8,7 @@ import { Prisma } from "@prisma/client";
 import type { ActionFailure } from "@/lib/form";
 import type { Switch } from "./switches";
 import { PoolRefused } from "./pool-change";
+import { SharesRefused } from "./shares";
 
 export type InvestorResult = { ok: true; id?: string; message?: string } | ActionFailure;
 
@@ -34,7 +35,7 @@ export async function investorGate(
 
 /** Refusals a person should read, as an answer; anything else keeps throwing. */
 export function refused(e: unknown): ActionFailure {
-  if (e instanceof PoolRefused || e instanceof InsufficientTreasury || e instanceof ConcurrentWrite) {
+  if (e instanceof PoolRefused || e instanceof SharesRefused || e instanceof InsufficientTreasury || e instanceof ConcurrentWrite) {
     return { ok: false, error: e.message };
   }
   // Two people making the same number, cycle or period at the same moment.

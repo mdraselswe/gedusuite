@@ -9,6 +9,7 @@ import {
 import { closeCycle, payProfit, recordAnswer, recordSent, resolveDispute } from "@/server/actions/settlements";
 import { ActionForm, Fold, LongBox, NumberBox, PickBox, TextBox } from "@/components/investors/bits";
 import { CheckBoxes } from "@/components/investors/pool-forms";
+import { ShareDeal } from "@/components/investors/share-forms";
 import { MoneyBoxes, type ContractCardData } from "@/components/investors/contract-card";
 import { TermsBoxes } from "@/components/investors/contract-form";
 import { FigureList, FigureRow } from "@/components/ui/figure-list";
@@ -241,7 +242,7 @@ function ExitSteps({ slug, s, sheet, today, canManage, e }: Props & { e: Contrac
               {e.route === "SELL_DOWN" ? <input type="hidden" name="route" value="SELL_DOWN" /> : (
                 <PickBox
                   name="route" label="কোন পথে" value={route} onChange={(x) => setRoute(x.target.value)}
-                  options={Object.entries(ROUTE_LABEL).map(([value, label]) => ({ value, label }))}
+                  options={Object.entries(ROUTE_LABEL).filter(([v]) => v !== "SHARES" || s.companyShares > 0).map(([value, label]) => ({ value, label }))}
                 />
               )}
               {route === "SELL_DOWN" && <NumberBox name="amount" label="এবার কত দেবেন" hint={`আজ পুরো মূল্য ${formatMoney(s.value, { exact: true })}`} required />}
@@ -250,8 +251,9 @@ function ExitSteps({ slug, s, sheet, today, canManage, e }: Props & { e: Contrac
               )}
             </div>
           )}
+          {route === "SHARES" && e.partial === null && <ShareDeal value={s.value} total={s.companyShares} />}
           <LongBox name="consent" label="মূল্যে দুই পক্ষের সম্মতি: কবে, কীভাবে" required />
-          <CheckBoxes sheet={sheet} leaving={route !== "TRANSFER"} />
+          <CheckBoxes sheet={sheet} leaving={route !== "TRANSFER" && route !== "SHARES"} />
         </ActionForm>
       )}
       {canManage && e.status === "NOTICE" && waitingValue && (

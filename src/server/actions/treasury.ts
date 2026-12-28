@@ -128,6 +128,7 @@ export async function deleteTreasuryEntry(
       boostSpendId: true,
       courierPayoutId: true,
       investorTxnId: true,
+      shareEventId: true,
     },
   });
   if (!entry) return { ok: false, error: "Entry not found" };
@@ -184,6 +185,9 @@ export async function deleteTreasuryEntry(
   // Serializable and inside the transaction for the same reason the create
   // path is: two deletions at the same moment would otherwise both read a
   // balance that only covers one of them.
+  if (entry.shareEventId) {
+    return { ok: false, error: "This entry is money for company shares — it can only be undone by the opposite event on the Shares page" };
+  }
   if (entry.investorTxnId) {
     return {
       ok: false,

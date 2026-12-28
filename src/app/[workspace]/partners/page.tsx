@@ -5,9 +5,10 @@ import { round2 } from "@/lib/money";
 import { can } from "@/lib/rbac";
 import { prisma } from "@/lib/prisma";
 import { balancesWithInvestors, ownersCapital, ownersDistributable } from "@/lib/investors/owner-view";
+import { ownerShares } from "@/lib/investors/owner-shares";
 import { EarmarkNotice } from "@/components/investors/earmark-notice";
 import { unlinkedPartnerFundingCount } from "@/lib/partner-credit";
-import { splitByShare, sharesAreNormalized } from "@/lib/profit-share";
+import { sharesAreNormalized } from "@/lib/profit-share";
 import { serverT } from "@/lib/session";
 import { PartnerManager } from "@/components/partners/partner-manager";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -55,15 +56,15 @@ export default async function PartnersPage({
   // Full transparency model (owner's decision): every partner sees every
   // partner's record. Managing (add/edit/delete) is still gated by canManage.
   //
-  // Shares come from splitByShare — the same function a distribution pays out
+  // Shares come from ownerShares — the same function a distribution pays out
   // with — against profit AFTER the ads and internal purchases are covered.
   // Both of those used to be missing here, so this table promised each partner
   // a cut of money the business had already spent.
-  const cuts = splitByShare(
-    partners.map((p) => ({ id: p.id, percent: Number(p.profitSharePercent) })),
-    round2(profit.netProfit - owners.investorShare),
-  );
-  const cutById = new Map(cuts.map((c) => [c.id, c]));
+  const { cuts, shares: byShares } = await ownerShares(workspaceId, {
+    kind: "EARNED", amount: round2(profit.netProfit - owners.investorShare),
+  });
+  const cutById = new Map(cuts.map((c) => [c.partnerId, c]));
+  const elsewhere = cuts.filter((c) => !c.partnerId);
 
   const rows = partners.map((p) => {
     const b = balances.get(p.id);
@@ -435,6 +436,21 @@ export default async function PartnersPage({
         </div>
       </div>
 
+      {byShares && (
+        <Card>
+          <CardContent className="space-y-1 pt-6 text-sm">
+            <p>
+              মালিকানা এখন share-এ লেখা, তাই % হাতে বদলানো যায় না।{" "}
+              <Link href={`/${slug}/investors/shares`} className="underline">কোম্পানির share</Link>
+            </p>
+            {elsewhere.map((c) => (
+              <p key={c.id} className="text-muted-foreground">
+                {c.name} (লগইন ছাড়া মালিক): {c.effectivePercent.toFixed(2)}% · লাভের ভাগ <Money value={c.amount} />
+              </p>
+            ))}
+          </CardContent>
+        </Card>
+      )}
       <PartnerManager
         slug={slug}
         partners={rows}

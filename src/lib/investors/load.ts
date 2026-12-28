@@ -1,7 +1,10 @@
 import { prisma } from "@/lib/prisma";
 import { buildHistory, summarise, type HistoryRow } from "./history";
-import { badgesFor, type BadgeSource, type KindBadge } from "./contract-kinds";
+import { badgesFor, bn, type BadgeSource, type KindBadge } from "./contract-kinds";
 import { rateOf } from "./contract-rules";
+import { shareMoves } from "./owner-shares";
+import { ZERO } from "./paisa";
+import { holdingBps, holdingsNow, totalShares } from "./shares";
 
 /** Reading investors for the screens: the list and one person's page. */
 
@@ -21,6 +24,8 @@ export type InvestorOverview = {
 };
 
 export async function investorsOverview(workspaceId: string, id?: string): Promise<InvestorOverview[]> {
+  const held = holdingsNow(await shareMoves(prisma, workspaceId));
+  const whole = totalShares(held);
   const rows = await prisma.investor.findMany({
     where: { workspaceId, ...(id ? { id } : {}) },
     orderBy: { createdAt: "asc" },
@@ -30,7 +35,7 @@ export async function investorsOverview(workspaceId: string, id?: string): Promi
         where: { status: { not: "CANCELLED" } },
         select: { id: true, kind: true, status: true, startDay: true, closedDay: true, settlements: true, exits: true },
       },
-      txns: true,
+      txns: true, shareholder: { select: { id: true } },
     },
   });
   return rows.map((r) => {
@@ -42,6 +47,8 @@ export async function investorsOverview(workspaceId: string, id?: string): Promi
     });
     const sum = summarise(history);
     const badges: BadgeSource[] = r.contracts.map((c) => ({ kind: c.kind, ended: ENDED.includes(c.status) }));
+    const own = r.shareholder ? held.get(r.shareholder.id) : undefined;
+    if (own !== undefined) badges.push({ kind: "SHARE", ended: own === ZERO, suffix: own > ZERO ? `${bn((holdingBps(own, whole) / 100).toFixed(2))}%` : undefined });
     const returned = r.txns.filter((t) => t.type === "CAPITAL_RETURN").reduce((s, t) => s + Number(t.amount), 0);
     const live = r.contracts.some((c) => !ENDED.includes(c.status));
     return {

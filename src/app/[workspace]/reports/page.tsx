@@ -3,6 +3,8 @@ import { workspaceAccess } from "@/lib/authz";
 import { can } from "@/lib/rbac";
 import { prisma } from "@/lib/prisma";
 import { buildReport, parseRange } from "@/lib/reports";
+import { ownerShares } from "@/lib/investors/owner-shares";
+import { dhakaDayKey } from "@/lib/dhaka-time";
 import { ReportView } from "@/components/reports/report-view";
 import { serverT } from "@/lib/session";
 import { PageHeader } from "@/components/ui/page-header";
@@ -61,6 +63,14 @@ export default async function ReportsPage({
       },
     }),
   ]);
+
+  // reports.ts knows partners only. With company shares the owners are whoever
+  // held them while the money was made, a login or not.
+  const { shares, cuts } = await ownerShares(access.workspaceId, {
+    kind: "RANGE", amount: report.kpis.netProfit,
+    from: isAllTime ? "" : dhakaDayKey(dateRange.from), to: isAllTime ? "9999-12-31" : dhakaDayKey(dateRange.to),
+  });
+  if (shares) report.partnerShares = cuts.map(({ name, percent, effectivePercent, amount }) => ({ name, percent, effectivePercent, amount }));
 
   return (
     <div className="space-y-6">

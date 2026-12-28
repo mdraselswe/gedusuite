@@ -7,7 +7,7 @@ import {
   clearInvestorTables,
   insertInvestorTables,
   readInvestorTables,
-  validInvestorTxnIds,
+  validIds,
 } from "@/lib/investors/backup";
 
 export const SNAPSHOT_VERSION = 1;
@@ -258,7 +258,8 @@ export async function restoreSnapshot(
   const validTxnIds = new Set(partnerTxns.map((x) => x.id as string));
   const courierPayouts = force(rows("courierPayouts"));
   const validPayoutIds = new Set(courierPayouts.map((p) => p.id as string));
-  const investorTxnIds = validInvestorTxnIds(t);
+  const investorTxnIds = validIds(t, "investorTxns");
+  const shareEventIds = validIds(t, "shareEvents");
   const treasuryEntries = force(rows("treasuryEntries")).map(
     (e) =>
       ({
@@ -271,6 +272,7 @@ export async function restoreSnapshot(
         boostSpendId: validBoostSpendIds.has(e.boostSpendId as string) ? e.boostSpendId : null,
         courierPayoutId: validPayoutIds.has(e.courierPayoutId as string) ? e.courierPayoutId : null,
         investorTxnId: investorTxnIds.has(e.investorTxnId as string) ? e.investorTxnId : null,
+        shareEventId: shareEventIds.has(e.shareEventId as string) ? e.shareEventId : null,
       }) as Row,
   );
   const orders = force(rows("orders")).map(
@@ -369,7 +371,7 @@ export async function restoreSnapshot(
       await insert("partnerTxns", tx.partnerTxn, partnerTxns);
       await insert("orders", tx.order, orders);
       // Before the treasury: the entry for investor money points at its row.
-      await insertInvestorTables(tx, workspaceId, t, { userIds }, insert);
+      await insertInvestorTables(tx, workspaceId, t, { userIds, partnerIds: validPartnerIds }, insert);
       // After orders: an order's deposit points at the order it banked.
       await insert("treasuryEntries", tx.treasuryEntry, treasuryEntries);
       await insert("orderItems", tx.orderItem, orderItems);

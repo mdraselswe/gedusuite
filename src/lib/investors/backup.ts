@@ -34,6 +34,10 @@ const ORDER = [
   ["investmentSettlements", "investmentSettlement"],
   ["settlementAcks", "settlementAck"],
   ["investorTxns", "investorTxn"],
+  ["shareholders", "shareholder"],
+  ["shareEvents", "shareEvent"],
+  ["shareOffers", "shareOffer"],
+  ["ownerPayouts", "ownerPayout"],
 ] as const;
 
 type Reader = { findMany: (a: { where: { workspaceId: string } }) => Promise<Row[]> };
@@ -50,8 +54,8 @@ export async function readInvestorTables(workspaceId: string): Promise<Tables> {
   return Object.fromEntries(ORDER.map(([name], i) => [name, lists[i]]));
 }
 
-export function validInvestorTxnIds(tables: Tables): Set<string> {
-  return new Set((tables.investorTxns ?? []).map((x) => x.id as string));
+export function validIds(tables: Tables, name: string): Set<string> {
+  return new Set((tables[name] ?? []).map((x) => x.id as string));
 }
 
 export async function clearInvestorTables(tx: Prisma.TransactionClient, workspaceId: string) {
@@ -65,7 +69,7 @@ export async function insertInvestorTables(
   tx: Prisma.TransactionClient,
   workspaceId: string,
   tables: Tables,
-  known: { userIds: Set<string> },
+  known: { userIds: Set<string>; partnerIds: Set<string> },
   insert: Insert,
 ) {
   const client = tx as unknown as Record<string, Writer>;
@@ -75,6 +79,9 @@ export async function insertInvestorTables(
       if (name === "investors") {
         row.userId = known.userIds.has(r.userId as string) ? r.userId : null;
       }
+      // createMany wants to be told that a JSON column is empty on purpose.
+      if (name === "shareEvents" && r.settled === null) row.settled = undefined;
+      if (name === "shareholders") row.partnerId = known.partnerIds.has(r.partnerId as string) ? r.partnerId : null;
       // A pool that was open stays open — in the workspace it lands in.
       if (name === "investmentPools") row.openKey = r.openKey ? workspaceId : null;
       return row;

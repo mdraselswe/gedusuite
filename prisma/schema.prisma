@@ -78,6 +78,8 @@ model Workspace {
 
   /// Investors (docs/INVESTOR_SYSTEM_GUIDE.md). Off, none of it shows or runs.
   investorsEnabled    Boolean   @default(false)
+  /// Company shares: ownership as whole shares rather than typed percentages.
+  sharesEnabled       Boolean   @default(false)
   /// Starts every contract number: "GS" gives GS-INV-2026-001.
   investorCode        String?
   /// When an owner read that the contract wording has not been seen by a
@@ -93,6 +95,10 @@ model Workspace {
   poolPeriodShares    PoolPeriodShare[]
   ownerCapitalEvents  OwnerCapitalEvent[]
   poolEntryTags       PoolEntryTag[]
+  shareholders        Shareholder[]
+  shareEvents         ShareEvent[]
+  shareOffers         ShareOffer[]
+  ownerPayouts        OwnerPayout[]
   investmentContracts InvestmentContract[]
   contractDocuments   ContractDocument[]
   contractTerms       ContractTerms[]
@@ -639,6 +645,7 @@ model Courier {
    * an enum so the second integration is a client file, not a migration.
    */
   /**
+   * /**
    * /**
    * /**
    * When this courier's in-flight parcels were last asked about. Throttles the
@@ -1193,6 +1200,7 @@ model Partner {
   purchases         Purchase[]
   internalPurchases InternalPurchase[]
   boostSpends       BoostDailySpend[]
+  shareholder       Shareholder?
 
   @@unique([workspaceId, userId])
   @@index([workspaceId])
@@ -1263,6 +1271,7 @@ model TreasuryEntry {
   boostSpendId       String?           @unique // set when auto-created by a treasury-funded boost daily spend
   courierPayoutId    String?           @unique // set on the entry that balances an imported courier payout
   investorTxnId      String?           @unique // set when investor money moved — see InvestorTxn
+  shareEventId       String?           @unique // set when the company issued shares or bought them back
   createdAt          DateTime          @default(now())
 
   workspace        Workspace           @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
@@ -1275,6 +1284,7 @@ model TreasuryEntry {
   distribution     ProfitDistribution? @relation(fields: [distributionId], references: [id], onDelete: Cascade)
   boostSpend       BoostDailySpend?    @relation(fields: [boostSpendId], references: [id], onDelete: SetNull)
   investorTxn      InvestorTxn?        @relation(fields: [investorTxnId], references: [id], onDelete: NoAction)
+  shareEvent       ShareEvent?         @relation(fields: [shareEventId], references: [id], onDelete: NoAction)
 
   @@index([workspaceId])
   @@index([workspaceId, date])
@@ -1304,6 +1314,7 @@ model ProfitDistribution {
   workspace     Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   treasuryEntry TreasuryEntry?
   partnerTxns   PartnerTxn[]
+  ownerPayouts  OwnerPayout[]
 
   @@index([workspaceId])
   @@index([workspaceId, date])
@@ -1941,6 +1952,7 @@ enum ExitRoute {
   INSTALMENTS
   SELL_DOWN
   TRANSFER
+  SHARES
 }
 
 enum ExitStatus {
@@ -1951,7 +1963,7 @@ enum ExitStatus {
 }
 
 model Investor {
-  id              String    @id @default(cuid())
+  id              String   @id @default(cuid())
   workspaceId     String
   name            String
   phone           String?
@@ -1967,32 +1979,33 @@ model Investor {
   nationalIdEnc   String?
   diedDay         String?
   userId          String? // for a login of their own, one day
-  createdAt       DateTime  @default(now())
+  createdAt       DateTime @default(now())
 
-  workspace Workspace            @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  contracts InvestmentContract[]
-  txns      InvestorTxn[]
+  workspace   Workspace            @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  contracts   InvestmentContract[]
+  shareholder Shareholder?
+  txns        InvestorTxn[]
 
   @@index([workspaceId])
 }
 
 /// The whole business as one pot. One open at a time.
 model InvestmentPool {
-  id                    String    @id @default(cuid())
+  id                    String   @id @default(cuid())
   workspaceId           String
   /// The workspace's id while open, null once closed: the unique index is what
   /// stops two people opening a pool at the same moment.
-  openKey               String?   @unique
+  openKey               String?  @unique
   startDay              String
   closedDay             String?
-  badDebtDays           Int       @default(60)
-  ownerSalaryMonthly    Decimal   @default(0) @db.Decimal(12, 2)
-  equipmentSpreadMin    Decimal   @default(5000) @db.Decimal(12, 2)
-  equipmentSpreadMonths Int       @default(24)
+  badDebtDays           Int      @default(60)
+  ownerSalaryMonthly    Decimal  @default(0) @db.Decimal(12, 2)
+  equipmentSpreadMin    Decimal  @default(5000) @db.Decimal(12, 2)
+  equipmentSpreadMonths Int      @default(24)
   /// All profit and loss up to the start, as it stood then. What it moves by
   /// afterwards belongs to the owners who were there before.
-  profitBefore          Decimal   @db.Decimal(14, 2)
-  createdAt             DateTime  @default(now())
+  profitBefore          Decimal  @db.Decimal(14, 2)
+  createdAt             DateTime @default(now())
 
   workspace     Workspace            @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   periods       PoolPeriod[]
@@ -2178,22 +2191,22 @@ model ContractTerms {
 }
 
 model ContractDocument {
-  id          String    @id @default(cuid())
+  id          String   @id @default(cuid())
   workspaceId String
   contractId  String
   kind        String // CONTRACT | ADDENDUM | RECEIPT | STATEMENT | EXIT | RELEASE
   number      String
-  version     Int       @default(1)
-  status      String    @default("READY") // READY | SIGNED | REPLACED
+  version     Int      @default(1)
+  status      String   @default("READY") // READY | SIGNED | REPLACED
   /// The whole text as it was printed, encrypted. Never rebuilt from today's
   /// template, so an old contract always prints the way it was signed.
-  bodyEnc     String    @db.Text
+  bodyEnc     String   @db.Text
   signedDay   String?
   signedPlace String?
   witnesses   String?
   scanUrl     String?
-  lockedAt    DateTime  @default(now())
-  createdAt   DateTime  @default(now())
+  lockedAt    DateTime @default(now())
+  createdAt   DateTime @default(now())
 
   workspace Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   contract  InvestmentContract @relation(fields: [contractId], references: [id], onDelete: NoAction)
@@ -2344,5 +2357,121 @@ model SettlementAck {
   workspace  Workspace            @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   settlement InvestmentSettlement @relation(fields: [settlementId], references: [id], onDelete: NoAction)
 
+  @@index([workspaceId])
+}
+
+// ── Company shares (docs/INVESTOR_SYSTEM_GUIDE.md ৩.১৩) ───────────────
+
+enum ShareEventKind {
+  OPENING
+  ISSUE
+  TRANSFER
+  BUYBACK
+  CONVERT
+}
+
+enum ShareEventStatus {
+  DRAFT
+  CONFIRMED
+}
+
+/// Somebody who owns, or has owned, part of the company. Needs no login: an
+/// owner who only put money in should not be shown the shop's customers.
+model Shareholder {
+  id          String   @id @default(cuid())
+  workspaceId String
+  name        String
+  phone       String?
+  partnerId   String?  @unique
+  investorId  String?  @unique
+  createdAt   DateTime @default(now())
+
+  workspace Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  partner   Partner?      @relation(fields: [partnerId], references: [id], onDelete: SetNull)
+  investor  Investor?     @relation(fields: [investorId], references: [id], onDelete: SetNull)
+  given     ShareEvent[]  @relation("ShareFrom")
+  received  ShareEvent[]  @relation("ShareTo")
+  offers    ShareOffer[]
+  payouts   OwnerPayout[]
+
+  @@index([workspaceId])
+}
+
+/// The ownership ledger. A confirmed line is never edited or deleted; a
+/// mistake is undone by the opposite event. Percentages are never stored.
+model ShareEvent {
+  id            String           @id @default(cuid())
+  workspaceId   String
+  /// Its place in the ledger, given when confirmed. Unique, so two people
+  /// can't both write the next line.
+  seq           Int?
+  kind          ShareEventKind
+  status        ShareEventStatus @default(DRAFT)
+  /// The Dhaka day it was confirmed. Ownership changes from the day after.
+  day           String?
+  fromId        String?
+  toId          String?
+  shares        Int
+  /// What the company was said to be worth before the money. Never used by a pool.
+  companyValue  Decimal?         @db.Decimal(14, 2)
+  amount        Decimal          @default(0) @db.Decimal(12, 2)
+  /// All they have said they will put in. A promise is not ownership.
+  promised      Decimal?         @db.Decimal(12, 2)
+  docNumber     String?
+  docDay        String?
+  reason        String?
+  /// PAID | OWED | IN_PRICE: what became of the profit from before.
+  priorProfit   String?
+  /// Old owners' accounts brought to nothing by this event, in taka by holder.
+  settled       Json?
+  settledTotal  Decimal          @default(0) @db.Decimal(14, 2)
+  contractId    String?
+  offerId       String?
+  confirmedAt   DateTime?
+  confirmedById String?
+  createdAt     DateTime         @default(now())
+
+  workspace     Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  from          Shareholder?   @relation("ShareFrom", fields: [fromId], references: [id], onDelete: NoAction)
+  to            Shareholder?   @relation("ShareTo", fields: [toId], references: [id], onDelete: NoAction)
+  treasuryEntry TreasuryEntry?
+
+  @@unique([workspaceId, seq])
+  @@index([workspaceId, status])
+}
+
+/// Shares offered to the other owners before anybody outside may buy them.
+model ShareOffer {
+  id          String   @id @default(cuid())
+  workspaceId String
+  sellerId    String
+  shares      Int
+  price       Decimal  @db.Decimal(12, 2)
+  day         String
+  untilDay    String
+  /// { holderId: { yes, how, day } }
+  answers     Json     @default("{}")
+  closed      Boolean  @default(false)
+  createdAt   DateTime @default(now())
+
+  workspace Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  seller    Shareholder @relation(fields: [sellerId], references: [id], onDelete: NoAction)
+
+  @@index([workspaceId])
+}
+
+/// Who got what out of a distribution, owners without a Partner included.
+model OwnerPayout {
+  id             String  @id @default(cuid())
+  workspaceId    String
+  distributionId String
+  shareholderId  String
+  amount         Decimal @db.Decimal(12, 2)
+
+  workspace    Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  distribution ProfitDistribution @relation(fields: [distributionId], references: [id], onDelete: Cascade)
+  shareholder  Shareholder        @relation(fields: [shareholderId], references: [id], onDelete: NoAction)
+
+  @@unique([distributionId, shareholderId])
   @@index([workspaceId])
 }

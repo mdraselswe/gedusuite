@@ -71,7 +71,12 @@ export async function partnerMoneyRefusal(
 
 /** A partner's line that a ratio was built on can't be deleted from under it. */
 export async function capitalEventTxn(workspaceId: string, partnerTxnId: string): Promise<boolean> {
-  return !!(await prisma.ownerCapitalEvent.findFirst({ where: { workspaceId, partnerTxnId }, select: { id: true } }));
+  const [event, share] = await Promise.all([
+    prisma.ownerCapitalEvent.findFirst({ where: { workspaceId, partnerTxnId }, select: { id: true } }),
+    // The money somebody's shares were bought with, or bought back with.
+    prisma.treasuryEntry.findFirst({ where: { workspaceId, partnerTxnId, shareEventId: { not: null } }, select: { id: true } }),
+  ]);
+  return !!event || !!share;
 }
 
 /** Big equipment is spread over its life, or whoever leaves first pays for all of it. */

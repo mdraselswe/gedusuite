@@ -3,8 +3,9 @@ import { bn, PAYOUT_MODE_LABEL } from "./contract-kinds";
 import type { TermSettings } from "./contract-rules";
 import { bnDay, pc, pc2, tk, type Block, type Business, type Doc, type DocumentKind } from "./document";
 import type { Rate } from "./entitlement";
+import { dhakaDayKey } from "@/lib/dhaka-time";
 import { FILTER_LABEL, HISTORY_EVENTS, type HistoryRow } from "./history";
-import { LINE_LABEL, PROFIT_LINE_LABEL, ROUTE_LABEL } from "./labels";
+import { LINE_LABEL, PROFIT_LINE_LABEL, ROUTE_LABEL, SHARE_EVENT_LABEL } from "./labels";
 import { shareBps } from "./pool-valuation";
 import { toPaisa } from "./paisa";
 import type { SettlementSnapshot } from "./pool-write";
@@ -231,4 +232,39 @@ export function historyCsv(d: { opening: number; closing: number; rows: HistoryR
     ["", "শেষের জের", "", null, d.closing, ""],
   ];
   return "\uFEFF" + lines.map((l) => l.map(csvCell).join(",")).join("\r\n") + "\r\n";
+}
+
+/** An owner's holding, their part of the profit, and what they have had of it. */
+export function ownershipPaper(d: {
+  business: Business; today: string; person: { id: string; name: string }; shares: number; total: number; percent: number;
+  account: { entitled: bigint; paid: bigint; left: bigint };
+  events: { kind: keyof typeof SHARE_EVENT_LABEL; day: string | null; fromId: string | null; shares: number; amount: { toString(): string }; docNumber: string | null; settled: unknown }[];
+  payouts: { amount: { toString(): string }; distribution: { date: Date } }[];
+}): Doc {
+  const n = (x: number) => bn(x.toLocaleString("en-IN"));
+  const h: PaperHead = { number: "মালিকানা", day: d.today, business: d.business, investor: d.person.name, contractNumber: "" };
+  const settled = d.events.length ? d.account.paid - d.payouts.reduce((s, x) => s + toPaisa(x.amount.toString()), toPaisa(0)) : toPaisa(0);
+  return paper("HISTORY", "মালিকানার বিবরণ", h, [
+    p(`${bnDay(d.today)} পর্যন্ত ${d.business.name}-এর খাতায় ${d.person.name}-এর মালিকানা ও লাভ-লসের হিসাব।`),
+    { t: "table", rows: [
+      ["তাঁর share", n(d.shares)], ["কোম্পানির মোট share", n(d.total)], ["মালিকানা", `${bn(d.percent.toFixed(2))}% (${n(d.shares)} ÷ ${n(d.total)})`],
+    ] },
+    { t: "h", text: "Share কীভাবে এল" },
+    { t: "table", head: ["তারিখ", "ঘটনা", "দলিল", "Share", "টাকা"], right: [3, 4], rows: d.events.map((e) => [
+      bnDay(e.day!), SHARE_EVENT_LABEL[e.kind], e.docNumber ?? "", `${e.fromId === d.person.id ? "−" : "+"}${n(e.shares)}`, tk(Number(e.amount)),
+    ]) },
+    { t: "h", text: "লাভ-লসের ভাগ" },
+    p("প্রতিটি সময়ের লাভ বা লস সেই সময়কার share অনুপাতে ভাগ হয়। investor-দের অংশ আগে বাদ যায়।"),
+    { t: "table", right: [1], total: true, rows: [
+      ["এ পর্যন্ত তাঁর ভাগের লাভ-লস", tk(d.account.entitled, true)],
+      ["লাভ হিসেবে পেয়েছেন", tk(-d.payouts.reduce((s, x) => s + toPaisa(x.amount.toString()), toPaisa(0)), true)],
+      ["Share বসানোর আগের বণ্টন, আর নতুন মালিক আসার দিন মেটানো আগের হিসাব", tk(-settled, true)],
+      ["এখন জের", tk(d.account.left, true)],
+    ] },
+    ...(d.payouts.length ? [
+      { t: "h", text: "কবে কত পেয়েছেন" } as Block,
+      { t: "table", head: ["তারিখ", "টাকা"], right: [1], rows: d.payouts.map((x) => [bnDay(dhakaDayKey(x.distribution.date)), tk(Number(x.amount))]) } as Block,
+    ] : []),
+    { t: "box", text: "এটা হিসাবের বিবরণ, শেয়ার সার্টিফিকেট বা আইনি দলিল নয়। মালিকানা প্রমাণ হয় উপরে লেখা দলিলে।" },
+  ]);
 }

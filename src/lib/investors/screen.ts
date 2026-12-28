@@ -3,6 +3,8 @@ import { round2 } from "@/lib/money";
 import { ZERO, fromPaisa, sumPaisa, toPaisa } from "./paisa";
 import { rateOf } from "./contract-rules";
 import type { Rate } from "./entitlement";
+import { shareMoves } from "./owner-shares";
+import { holdingsNow, totalShares } from "./shares";
 import { exitDue, grossValuation, heldTotal, openQuestions, reconcileNow, valuationFacts } from "./pool-data";
 import { shareBps, totalClaimBps, valuationLines } from "./pool-valuation";
 import { dueCycle, problemsNow, type ContractForCycle, type PoolNowData } from "./pool-write";
@@ -126,13 +128,14 @@ export type SettlementLine = {
 export async function contractState(now: PoolNowData, c: ContractForCycle) {
   const at = now.view?.standing.contracts.get(c.id) ?? null;
   const live = c.status === "ACTIVE" && !!at;
-  const [settlements, exits, buyers] = await Promise.all([
+  const [settlements, exits, buyers, moves] = await Promise.all([
     prisma.investmentSettlement.findMany({ where: { contractId: c.id }, orderBy: { cycle: "desc" }, include: { ack: true, txns: true } }),
     prisma.investorExit.findMany({ where: { contractId: c.id }, orderBy: { createdAt: "desc" } }),
     prisma.investmentContract.findMany({
       where: { workspaceId: now.workspaceId, status: "SIGNED", id: { not: c.id }, kind: { not: "BATCH_MUDARABA" }, txns: { none: {} } },
       select: { id: true, number: true, investor: { select: { name: true } } },
     }),
+    shareMoves(prisma, now.workspaceId),
   ]);
   const lines: SettlementLine[] = settlements.map((s, i) => {
     const paid = round2(s.txns.filter((t) => t.type === "PROFIT_PAID").reduce((n, t) => n + Number(t.amount), 0));
@@ -165,6 +168,8 @@ export async function contractState(now: PoolNowData, c: ContractForCycle) {
       adjustment: e.finalAdjustment === null ? null : Number(e.finalAdjustment), finalised: !!e.finalisedDay,
       left: e.value === null || e.partialAmount !== null ? 0 : exitDue(now.books, c.id),
     })),
+    /** Shares in the company, once there are any: they can take some instead of cash. */
+    companyShares: Number(totalShares(holdingsNow(moves))),
     buyers: buyers.map((b) => ({ id: b.id, label: `${b.number} · ${b.investor.name}` })),
   };
 }

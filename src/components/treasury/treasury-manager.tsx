@@ -15,6 +15,8 @@ import {
 } from "@/server/actions/cash-custody";
 import { createDistribution, deleteDistribution } from "@/server/actions/distributions";
 import { beyondDistributableProfit, splitByShare } from "@/lib/profit-share";
+import { payoutByLeft } from "@/lib/investors/shares";
+import { fromPaisa, toPaisa } from "@/lib/investors/paisa";
 import { Money } from "@/components/ui/money";
 import { Field, FormError, type FieldError } from "@/components/ui/field";
 import { MoneyInput } from "@/components/ui/money-input";
@@ -62,7 +64,8 @@ type Entry = DhakaStamp & {
   fromPayout: boolean;
   fromInvestor: boolean;
 };
-type SharePartner = { id: string; label: string; percent: number };
+/** `left` (paisa) and `shares` only when the company has shares. */
+type SharePartner = { id: string; label: string; percent: number; left?: number; shares?: number };
 type Distribution = DhakaStamp & {
   id: string;
   totalAmount: number;
@@ -102,6 +105,15 @@ type NotDeposited = DhakaStamp & {
   cancelled: boolean;
 };
 const NONE = "__none__";
+
+/** The same arithmetic the payout uses: by percent, or by company shares. */
+function previewSplit(people: SharePartner[], amount: number) {
+  if (people[0]?.shares === undefined) return splitByShare(people, amount);
+  const cuts = amount > 0
+    ? payoutByLeft(new Map(people.map((p) => [p.id, BigInt(p.left ?? 0)])), new Map(people.map((p) => [p.id, BigInt(p.shares ?? 0)])), toPaisa(amount))
+    : new Map<string, bigint>();
+  return people.map((p) => ({ ...p, effectivePercent: p.percent, amount: fromPaisa(cuts.get(p.id) ?? BigInt(0)) }));
+}
 
 export function TreasuryManager({
   slug,
@@ -155,9 +167,9 @@ export function TreasuryManager({
 
   const totalPercent = sharePartners.reduce((s, p) => s + p.percent, 0);
   const distAmountNum = parseFloat(distAmount) || 0;
-  // splitByShare, not a fourth copy of the same arithmetic — the preview has to
+  // The payout's own function, not a fourth copy of the same arithmetic — the preview has to
   // be what actually gets paid, down to the rounding remainder.
-  const preview = splitByShare(sharePartners, distAmountNum);
+  const preview = previewSplit(sharePartners, distAmountNum);
   // How much of this isn't profit. Cash and profit are different questions and
   // only cash was ever asked; this is the other one, asked before it matters.
   const beyondProfit = beyondDistributableProfit(distributableProfit, distAmountNum);
@@ -1237,7 +1249,7 @@ export function TreasuryManager({
             {distAmountNum > 0 && (
               <div className="rounded-md bg-muted p-3 text-sm">
                 <div className="mb-2 font-medium">
-                  Preview{totalPercent !== 100 ? ` (shares normalized to ${totalPercent.toFixed(2)}% → 100%)` : ""}
+                  Preview{totalPercent !== 100 && sharePartners[0]?.shares === undefined ? ` (shares normalized to ${totalPercent.toFixed(2)}% → 100%)` : ""}
                 </div>
                 <div className="space-y-1">
                   {preview.map((p) => (

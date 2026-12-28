@@ -73,7 +73,7 @@ export async function readBooks(workspaceId: string, pool: InvestmentPool | null
     prisma.treasuryEntry.findMany({
       where: {
         workspaceId, partnerTxnId: null, orderId: null, purchaseId: null, internalPurchaseId: null,
-        distributionId: null, boostSpendId: null, courierPayoutId: null, investorTxnId: null,
+        distributionId: null, boostSpendId: null, courierPayoutId: null, investorTxnId: null, shareEventId: null,
       },
       select: { id: true, type: true, amount: true, source: true, date: true, createdAt: true },
     }),

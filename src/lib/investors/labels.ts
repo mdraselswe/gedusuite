@@ -65,4 +65,19 @@ export const ROUTE_LABEL = {
   INSTALMENTS: "ঠিক করা মূল্যে কিস্তিতে",
   SELL_DOWN: "মাল বেচে ধাপে ধাপে",
   TRANSFER: "অন্য কেউ অংশ কিনলেন",
+  SHARES: "কোম্পানির share নিলেন",
+} as const;
+
+export const SHARE_EVENT_LABEL = {
+  OPENING: "শুরুর share",
+  ISSUE: "নতুন share দেওয়া",
+  TRANSFER: "মালিক বদল",
+  BUYBACK: "ব্যবসা ফেরত কিনল",
+  CONVERT: "বিনিয়োগ থেকে share",
+} as const;
+
+export const PRIOR_LABEL = {
+  IN_PRICE: "ব্যবসায় থাকবে, কোম্পানির মূল্যে ধরা আছে",
+  OWED: "পুরোনো মালিকদের পাওনা হিসেবে থাকবে",
+  PAID: "পুরোনো মালিকদের দেওয়া হয়ে গেছে",
 } as const;

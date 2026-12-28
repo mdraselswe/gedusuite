@@ -50,7 +50,7 @@ export const CONTRACT_KIND_INFO: Record<
     hint: "কোম্পানির মালিক, লাভ-লস share অনুযায়ী",
     solid: "bg-amber-500 text-black",
     line: "border-amber-500/70 text-amber-700 dark:text-amber-400",
-    ready: false,
+    ready: true,
   },
 };
 

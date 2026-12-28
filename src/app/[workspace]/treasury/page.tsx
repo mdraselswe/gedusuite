@@ -16,6 +16,7 @@ import { TreasuryManager } from "@/components/treasury/treasury-manager";
 import { Pagination, parsePage } from "@/components/ui/pagination";
 import { EarmarkNotice } from "@/components/investors/earmark-notice";
 import { ownersDistributable } from "@/lib/investors/owner-view";
+import { ownerShares } from "@/lib/investors/owner-shares";
 import { runningPool } from "@/lib/investors/pool-guards";
 import { PageHeader } from "@/components/ui/page-header";
 import { Money } from "@/components/ui/money";
@@ -113,7 +114,7 @@ export default async function TreasuryPage({
     fromDistribution: !!e.distributionId,
     fromBoost: !!e.boostSpendId,
     fromPayout: !!e.courierPayoutId,
-    fromInvestor: !!e.investorTxnId,
+    fromInvestor: !!e.investorTxnId || !!e.shareEventId,
   }));
 
   // Paid for, not banked yet: sitting in the courier's app until it remits, or
@@ -143,12 +144,12 @@ export default async function TreasuryPage({
     label: p.user.name ?? p.user.email,
   }));
 
-  const sharePartners = partners
-    .filter((p) => Number(p.profitSharePercent) > 0)
-    .map((p) => ({
-      id: p.id,
-      label: p.user.name ?? p.user.email,
-      percent: Number(p.profitSharePercent),
+  const split = await ownerShares(workspaceId, { kind: "LEFT", amount: owners.distributable });
+  const sharePartners = split.cuts
+    .filter((c) => c.percent > 0 || c.amount > 0)
+    .map((c) => ({
+      id: c.id, label: c.name, percent: c.percent,
+      ...(split.shares ? { left: Number(split.left.get(c.id) ?? 0), shares: Number(split.holdings.get(c.id) ?? 0) } : {}),
     }));
 
   const distributionRows = distributions.map((d) => ({
