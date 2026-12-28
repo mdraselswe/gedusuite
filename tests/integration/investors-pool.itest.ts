@@ -9,6 +9,11 @@ import * as settlements from "@/server/actions/settlements";
 import { investorEarmark, ownersDistributable } from "@/lib/investors/owner-view";
 import { loadPool, reconcileNow } from "@/lib/investors/pool-data";
 import { investorsOverview } from "@/lib/investors/load";
+import { contractForCycle, readPoolNow } from "@/lib/investors/pool-write";
+import { contractState, poolScreen } from "@/lib/investors/screen";
+import { refreshInvestorReminders } from "@/lib/investors/reminders";
+import { whatIf } from "@/lib/investors/pool-valuation";
+import { fromPaisa, toPaisa } from "@/lib/investors/paisa";
 import { actAs, fd, resetDatabase } from "./harness";
 import { Shop, key, must, onDay } from "./investors-kit";
 
@@ -71,6 +76,39 @@ describe("a pool of mixed money", () => {
     expect((await shop.at(a.id)).total).toBe(10969.17);
     expect((await shop.ownersNow()).entitled).toBe(19030.83);
     expect(o.investorShare + (await shop.ownersNow()).entitled).toBeCloseTo((await totalBusinessProfit(shop.ws)).netProfit, 2);
+  });
+
+  it("the screens say the same as the engine, and the calculator the same as both", async () => {
+    const now = await readPoolNow(shop.ws);
+    const p = await poolScreen(now);
+    expect(p.problems).toEqual([]);
+    expect(p.reconcile).toMatchObject({ matches: true, unexplained: 0 });
+    expect(p.lines.reduce((n, l) => n + Math.round(l.amount * 100), 0)).toBe(Math.round(p.total * 100));
+    expect(p.people[0]).toMatchObject({ capital: 200000, undrawn: 10969.17, shareBps: 7313 });
+    expect(p.capital.owners).toBe(73493.79);
+    expect(p.risk.need).toBe(210969.17);
+    const guess = whatIf({
+      ownersCapital: toPaisa(73493.79), others: [], amount: toPaisa(200000), rate: { of: "OWN", bps: 5000 }, monthlyProfit: toPaisa(30000),
+    });
+    expect([guess.investor, guess.owners].map(fromPaisa)).toEqual([10969.17, 19030.83]);
+    const c = await contractState(now, (await contractForCycle(shop.ws, a.id))!);
+    expect(c).toMatchObject({ live: true, value: 210969.17, estimate: 10969.17, next: { day: "2027-04-01", late: false } });
+  });
+
+  it("reminds a week ahead, once, and again when late, without naming anybody", async () => {
+    const all = () => prisma.notification.findMany({ where: { workspaceId: shop.ws, dedupeKey: { startsWith: "investor-cycle:" } } });
+    await refreshInvestorReminders(shop.ws, "2027-03-24");
+    expect(await all()).toHaveLength(0);
+    await refreshInvestorReminders(shop.ws, "2027-03-25");
+    await prisma.notification.updateMany({ data: { read: true } });
+    await refreshInvestorReminders(shop.ws, "2027-04-01");
+    const [soon] = await all();
+    expect(soon.read).toBe(true);
+    expect(soon.message).not.toContain("আব্দুর");
+    await refreshInvestorReminders(shop.ws, "2027-04-02");
+    const late = await all();
+    expect(late).toHaveLength(1);
+    expect(late[0]).toMatchObject({ read: false, dedupeKey: expect.stringContaining(":late") });
   });
 
   it("keeps the owners off the investors' money", async () => {

@@ -239,6 +239,18 @@ export function dueCycle(c: ContractForCycle, today: string) {
   return { last, next, late: !!next && next.day < today };
 }
 
+export type SettlementSnapshot = {
+  payable: number;
+  periods: {
+    from: string; to: string; capital: number; totalCapital: number; rateBps: number; rateOf: "OWN" | "TOTAL"; profit: number;
+    lines: { key: string; amount: number }[];
+    orders: { id: string; profit: number; state: string }[];
+    runningOrders: number;
+  }[];
+  capital: number;
+  undrawn: number;
+};
+
 /** Everything a statement says, worked out as of a day. Nothing is written. */
 export function cycleFigures(view: PoolView, today: PoolView, c: ContractForCycle, opts: { payoutDay: boolean; terms: TermsRow }) {
   const at = view.standing.contracts.get(c.id);
@@ -253,7 +265,7 @@ export function cycleFigures(view: PoolView, today: PoolView, c: ContractForCycl
     mode: opts.terms.payoutMode, isPayoutDay: opts.payoutDay,
   });
   const money = view.money.find((m) => m.contractId === c.id)!;
-  const snapshot = {
+  const snapshot: SettlementSnapshot = {
     payable: fromPaisa(s.payable),
     periods: eras.map(({ e, i }) => {
       const part = e.parts.find((p) => p.contractId === c.id)!;

@@ -8,6 +8,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { buttonVariants } from "@/components/ui/button";
 import { InvestorList, InvestorSettings } from "@/components/investors/investor-list";
 import { investorsOverview } from "@/lib/investors/load";
+import { refreshInvestorReminders } from "@/lib/investors/reminders";
 import { poolSettingsOf } from "@/lib/investors/pool-data";
 
 export default async function InvestorsPage({ params }: { params: Promise<{ workspace: string }> }) {
@@ -18,6 +19,7 @@ export default async function InvestorsPage({ params }: { params: Promise<{ work
   const canManage = can(access.role, "investors", "full", access.permissions);
   const ws = await prisma.workspace.findUniqueOrThrow({ where: { id: access.workspaceId } });
   if (!ws.investorsEnabled && !canManage) redirect(`/${slug}/dashboard`);
+  await refreshInvestorReminders(ws.id);
   const rows = ws.investorsEnabled ? await investorsOverview(ws.id) : [];
 
   return (

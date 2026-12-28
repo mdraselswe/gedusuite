@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import { workspaceAccess } from "@/lib/authz";
 import { prisma } from "@/lib/prisma";
 import { refreshOverdueAlerts } from "@/lib/finance";
+import { refreshInvestorReminders } from "@/lib/investors/reminders";
 import { NotificationList } from "@/components/notifications/notification-list";
 import { serverT } from "@/lib/session";
 import { Pagination, parsePage } from "@/components/ui/pagination";
@@ -32,7 +33,10 @@ export default async function NotificationsPage({
   // notifications page is asking for the current picture by definition. The
   // inventory alerts already refresh on the writes that move stock, so this is
   // the one kind that needed a reader to trigger it.
-  await refreshOverdueAlerts(access.workspaceId);
+  await Promise.all([
+    refreshOverdueAlerts(access.workspaceId),
+    refreshInvestorReminders(access.workspaceId),
+  ]);
 
   const [notificationCount, notifications] = await Promise.all([
     prisma.notification.count({ where: { workspaceId: access.workspaceId } }),

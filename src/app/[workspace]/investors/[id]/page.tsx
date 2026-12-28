@@ -13,11 +13,13 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ActionForm, Fold, KindBadges } from "@/components/investors/bits";
 import { ContractForm, InvestorBoxes, type InvestorDetails } from "@/components/investors/contract-form";
 import { ContractCard } from "@/components/investors/contract-card";
+import { ContractSteps } from "@/components/investors/contract-steps";
 import { HistoryView } from "@/components/investors/history-view";
 import { contractRow, investorsOverview } from "@/lib/investors/load";
 import { summarise } from "@/lib/investors/history";
 import { termsOn } from "@/lib/investors/settlement";
-import { ownersCapitalNow } from "@/lib/investors/pool-now";
+import { contractForCycle, readPoolNow } from "@/lib/investors/pool-write";
+import { capitalOf, checkSheet, contractState } from "@/lib/investors/screen";
 import { saveInvestor } from "@/server/actions/investors";
 
 export default async function InvestorPage({ params }: { params: Promise<{ workspace: string; id: string }> }) {
@@ -34,9 +36,14 @@ export default async function InvestorPage({ params }: { params: Promise<{ works
   });
   if (!investor) notFound();
   const today = dhakaToday();
-  const [[overview], capital] = await Promise.all([
+  const [[overview], now] = await Promise.all([
     investorsOverview(access.workspaceId, id),
-    ownersCapitalNow(access.workspaceId),
+    readPoolNow(access.workspaceId),
+  ]);
+  const capital = capitalOf(now);
+  const [sheet, ...states] = await Promise.all([
+    checkSheet(now),
+    ...investor.contracts.map(async (c) => contractState(now, (await contractForCycle(access.workspaceId, c.id))!)),
   ]);
   const sum = summarise(overview.history);
   // Only an owner's page is ever given these; the others don't get them to hide.
@@ -102,11 +109,16 @@ export default async function InvestorPage({ params }: { params: Promise<{ works
               <ContractForm slug={slug} investorId={id} today={today} ownersCapital={capital.owners} others={capital.investors} />
             </Fold>
           )}
-          {contracts.map((c) => (
+          {contracts.map((c, i) => (
             <ContractCard
               key={c.id} slug={slug} investorId={id} c={c} canManage={canManage} today={today}
               ownersCapital={capital.owners} others={capital.investors}
-            />
+            >
+              <ContractSteps
+                slug={slug} investorId={id} c={c} s={states[i]} sheet={sheet} today={today} canManage={canManage}
+                statementTo={investor.statementTo ?? investor.phone}
+              />
+            </ContractCard>
           ))}
         </TabsContent>
         {canManage && (
