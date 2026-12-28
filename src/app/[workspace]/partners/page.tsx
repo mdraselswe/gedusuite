@@ -1,9 +1,11 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { workspaceAccess } from "@/lib/authz";
+import { round2 } from "@/lib/money";
 import { can } from "@/lib/rbac";
 import { prisma } from "@/lib/prisma";
-import { partnerBalances, totalBusinessProfit, businessCapitalSummary } from "@/lib/finance";
+import { balancesWithInvestors, ownersCapital, ownersDistributable } from "@/lib/investors/owner-view";
+import { EarmarkNotice } from "@/components/investors/earmark-notice";
 import { unlinkedPartnerFundingCount } from "@/lib/partner-credit";
 import { splitByShare, sharesAreNormalized } from "@/lib/profit-share";
 import { serverT } from "@/lib/session";
@@ -32,21 +34,23 @@ export default async function PartnersPage({
   const canManage = can(access.role, "partners", "full", access.permissions);
   const canReconcile = can(access.role, "partners", "edit", access.permissions);
 
-  const [partners, balances, profit, members, capital, unreconciled] = await Promise.all([
+  const [partners, { partners: balances }, owners, members, capital, unreconciled] = await Promise.all([
     prisma.partner.findMany({
       where: { workspaceId },
       include: { user: { select: { name: true, email: true } } },
       orderBy: { createdAt: "asc" },
     }),
-    partnerBalances(workspaceId),
-    totalBusinessProfit(workspaceId),
+    balancesWithInvestors(workspaceId),
+    ownersDistributable(workspaceId),
     prisma.membership.findMany({
       where: { workspaceId },
       include: { user: { select: { id: true, name: true, email: true } } },
     }),
-    businessCapitalSummary(workspaceId),
+    ownersCapital(workspaceId),
     canReconcile ? unlinkedPartnerFundingCount(workspaceId) : Promise.resolve(0),
   ]);
+
+  const { profit } = owners;
 
   // Full transparency model (owner's decision): every partner sees every
   // partner's record. Managing (add/edit/delete) is still gated by canManage.
@@ -57,7 +61,7 @@ export default async function PartnersPage({
   // a cut of money the business had already spent.
   const cuts = splitByShare(
     partners.map((p) => ({ id: p.id, percent: Number(p.profitSharePercent) })),
-    profit.netProfit,
+    round2(profit.netProfit - owners.investorShare),
   );
   const cutById = new Map(cuts.map((c) => [c.id, c]));
 
@@ -103,8 +107,8 @@ export default async function PartnersPage({
           <span className="text-sm text-muted-foreground">
             Left to distribute:{" "}
             <Money
-              value={profit.distributableProfit}
-              tone={toneForBalance(profit.distributableProfit)}
+              value={owners.distributable}
+              tone={toneForBalance(owners.distributable)}
               className="font-semibold"
             />
           </span>
@@ -144,6 +148,9 @@ export default async function PartnersPage({
             {profit.stockLoss !== 0 && (
               <FigureRow label="Damaged / lost stock" value={-profit.stockLoss} tone="muted" />
             )}
+            {owners.investorShare !== 0 && (
+              <FigureRow label="Investors' part of the profit" value={-owners.investorShare} tone="muted" />
+            )}
             {profit.distributed > 0 && (
               <FigureRow
                 label="Already distributed to partners"
@@ -153,8 +160,8 @@ export default async function PartnersPage({
             )}
             <FigureRow
               label="Left to distribute"
-              value={profit.distributableProfit}
-              tone={toneForBalance(profit.distributableProfit)}
+              value={owners.distributable}
+              tone={toneForBalance(owners.distributable)}
               total
             />
             {profit.prepaidExpenses > 0 && (
@@ -188,6 +195,8 @@ export default async function PartnersPage({
           )}
         </CardContent>
       </Card>
+
+      <EarmarkNotice workspaceId={workspaceId} always />
 
       {/* Purchases made before the credit was derived from the purchase — until
           they're resolved, these partners' "invested" totals may be missing
@@ -322,6 +331,9 @@ export default async function PartnersPage({
                   tone="muted"
                   sub
                 />
+              )}
+              {capital.investorSpend > 0 && (
+                <FigureRow label="…of that, investors' money" value={capital.investorSpend} tone="muted" sub />
               )}
               {capital.supplierDue > 0 && (
                 <FigureRow

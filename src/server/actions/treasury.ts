@@ -9,8 +9,9 @@ import { ConcurrentWrite, runSerializable } from "@/lib/tx";
 import { failed, type ActionFailure } from "@/lib/form";
 import { recordActivity } from "@/lib/activity";
 import { dhakaDateField } from "@/lib/date-field";
+import { earmarkWarning, entryKind, tagTreasuryEntry } from "@/lib/investors/pool-guards";
 
-export type ActionResult = { ok: true } | ActionFailure;
+export type ActionResult = { ok: true } | ActionFailure | { ok: false; error: string; confirm: true };
 
 const EntrySchema = z.object({
   type: z.enum(["IN", "OUT"]),
@@ -53,6 +54,13 @@ export async function createTreasuryEntry(
     partnerId = partner.id;
   }
 
+  const pool = await entryKind(workspaceId, formData.get("poolKind"), d.type);
+  if ("error" in pool) return pool;
+  if (d.type === "OUT" && formData.get("confirmEarmark") !== "true") {
+    const warning = await earmarkWarning(workspaceId, d.amount);
+    if (warning) return { ok: false, confirm: true, error: warning };
+  }
+
   // A hand-entered OUT spends the treasury exactly as a purchase does, and was
   // the one path that never checked whether there was anything to spend. Every
   // other one — purchases, boost spends, partner withdrawals, distributions —
@@ -74,6 +82,7 @@ export async function createTreasuryEntry(
           dateHasTime: d.date.hasTime,
         },
       });
+      await tagTreasuryEntry(tx, workspaceId, created.id, pool.kind);
       return created.id;
     });
   } catch (e) {

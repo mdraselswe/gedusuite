@@ -17,8 +17,9 @@ import { failed, type ActionFailure } from "@/lib/form";
 import { diffFields, recordActivity } from "@/lib/activity";
 import { dhakaDateField } from "@/lib/date-field";
 import { round2 } from "@/lib/money";
+import { capitalEventTxn, earmarkWarning, partnerMoneyRefusal } from "@/lib/investors/pool-guards";
 
-export type ActionResult = { ok: true } | ActionFailure;
+export type ActionResult = { ok: true } | ActionFailure | { ok: false; error: string; field?: string; confirm: true };
 
 
 const PartnerSchema = z.object({
@@ -249,6 +250,13 @@ export async function createPartnerTxn(
     return { ok: false, error: "Only a withdrawal can be taken from the treasury" };
   }
 
+  const refusal = await partnerMoneyRefusal(workspaceId, { ...d, fromTreasury });
+  if (refusal) return refusal;
+  if (fromTreasury && formData.get("confirmEarmark") !== "true") {
+    const warning = await earmarkWarning(workspaceId, d.amount);
+    if (warning) return { ok: false, confirm: true, error: warning };
+  }
+
   // Both directions write a matching treasury entry now: a deposit puts money
   // in, a treasury-funded withdrawal takes it out.
   const linkedEntry =
@@ -340,6 +348,9 @@ export async function deletePartnerTxn(
     };
   }
 
+  if (await capitalEventTxn(gate.access.workspaceId, id)) {
+    return { ok: false, error: "This is capital in the investor pool — it can only be changed from the pool page" };
+  }
   await prisma.partnerTxn.deleteMany({
     where: { id, workspaceId: gate.access.workspaceId },
   });

@@ -110,7 +110,18 @@ export function PartnerTxnManager({
     const fd = new FormData(e.currentTarget);
     fd.set("partnerId", partnerId);
     fd.set("type", type);
-    const res = await createPartnerTxn(slug, fd);
+    let res = await createPartnerTxn(slug, fd);
+    if (!res.ok && "confirm" in res) {
+      const yes = await confirmDialog({
+        title: "investor-দের টাকায় হাত পড়বে",
+        description: res.error,
+        confirmText: "তবুও করুন",
+        destructive: true,
+      });
+      if (!yes) return setLoading(false);
+      fd.set("confirmEarmark", "true");
+      res = await createPartnerTxn(slug, fd);
+    }
     setLoading(false);
     if (!res.ok) {
       setFormError(res);

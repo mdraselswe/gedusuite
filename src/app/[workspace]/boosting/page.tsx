@@ -4,6 +4,7 @@ import { can } from "@/lib/rbac";
 import { prisma } from "@/lib/prisma";
 import { serverT } from "@/lib/session";
 import { BoostingManager } from "@/components/boosting/boosting-manager";
+import { EarmarkNotice } from "@/components/investors/earmark-notice";
 import { PageHeader } from "@/components/ui/page-header";
 import { Megaphone } from "lucide-react";
 import {
@@ -156,6 +157,7 @@ export default async function BoostingPage({
 
   return (
     <div className="space-y-6">
+      <EarmarkNotice workspaceId={workspaceId} />
       <PageHeader
         icon={<Megaphone />}
         color="sky"

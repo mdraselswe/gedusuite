@@ -120,12 +120,15 @@ export function InternalPurchaseManager({
   items,
   partnerOptions,
   treasuryBalance,
+  equipment,
   perms,
 }: {
   slug: string;
   items: Item[];
   partnerOptions: { id: string; label: string }[];
   treasuryBalance: number;
+  /** The investor pool's rule for big equipment. Null while no pool runs. */
+  equipment?: { min: number; months: number } | null;
   perms: Perms;
 }) {
   const router = useRouter();
@@ -151,6 +154,13 @@ export function InternalPurchaseManager({
   const [costInput, setCostInput] = useState("");
   const [qtyInput, setQtyInput] = useState("1");
   const [spread, setSpread] = useState("");
+
+  // Fills in the usual number of months once a piece of equipment is big enough
+  // to need one. Never over a number somebody has typed.
+  function spreadEquipment(cat: string, cost: string, qty: string) {
+    if (!equipment || cat !== "EQUIPMENT" || spread) return;
+    if ((parseFloat(cost) || 0) * (parseInt(qty, 10) || 1) >= equipment.min) setSpread(String(equipment.months));
+  }
 
   // What the entered figures mean per month, said back to them. "12" is
   // abstract; "405.08 a month for 12 months" is the decision being made.
@@ -409,7 +419,10 @@ export function InternalPurchaseManager({
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-2">
                 <Label>Category</Label>
-                <Select value={category} onValueChange={(v) => setCategory(v ?? "OTHER")}>
+                <Select value={category} onValueChange={(v) => {
+                  setCategory(v ?? "OTHER");
+                  spreadEquipment(v ?? "OTHER", costInput, qtyInput);
+                }}>
                   <SelectTrigger className="w-full">
                     <SelectValue />
                   </SelectTrigger>
@@ -444,7 +457,10 @@ export function InternalPurchaseManager({
                   min="0"
                   required
                   value={costInput}
-                  onChange={(e) => setCostInput(e.target.value)}
+                  onChange={(e) => {
+                    setCostInput(e.target.value);
+                    spreadEquipment(category, e.target.value, qtyInput);
+                  }}
                 />
               </Field>
               <Field name="quantity" error={formError} label="Quantity" required>
@@ -480,6 +496,11 @@ export function InternalPurchaseManager({
                   value={spread}
                   onChange={(e) => setSpread(e.target.value)}
                 />
+                {equipment && category === "EQUIPMENT" && (
+                  <p className="text-xs font-medium">
+                    পুল চালু আছে: {equipment.min} বা তার বেশি দামের যন্ত্রপাতি কত মাসে ভাগ হবে লিখতেই হবে।
+                  </p>
+                )}
                 <p className="text-xs text-muted-foreground">
                   {spreadPreview ??
                     "A year of hosting isn't this month's expense. Enter 12 and it's charged across the twelve months it covers instead — the money still left the account today, and the treasury still says so."}

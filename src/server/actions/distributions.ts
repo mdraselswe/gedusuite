@@ -8,7 +8,6 @@ import {
   InsufficientTreasury,
   assertTreasuryCovers,
   supplierDueTotal,
-  totalBusinessProfit,
   treasuryBalance,
 } from "@/lib/finance";
 import { ConcurrentWrite, runSerializable } from "@/lib/tx";
@@ -17,6 +16,8 @@ import { failed, type ActionFailure } from "@/lib/form";
 import { recordActivity } from "@/lib/activity";
 import { dhakaDateField } from "@/lib/date-field";
 import { round2 } from "@/lib/money";
+import { assertOwnersMay, poolStamp } from "@/lib/investors/owner-view";
+import { PoolRefused } from "@/lib/investors/pool-change";
 
 
 export type ActionResult =
@@ -84,15 +85,26 @@ export async function createDistribution(
   // total. The lifetime figure never moves when partners are paid, so the same
   // 200,000 could be distributed in March and again in April with nothing
   // saying a word — the second one being capital in all but name.
-  const [profit, supplierDue, treasury] = await Promise.all([
-    totalBusinessProfit(workspaceId),
+  //
+  // Investors come before any of that: their undrawn profit and money only
+  // being held are not the owners' to hand out, confirmed or not.
+  const stamp = await prisma.$transaction((tx) => poolStamp(tx, workspaceId));
+  let owners: Awaited<ReturnType<typeof assertOwnersMay>>["owners"];
+  try {
+    ({ owners } = await assertOwnersMay(workspaceId, d.amount));
+  } catch (e) {
+    if (e instanceof PoolRefused) return { ok: false, error: e.message };
+    throw e;
+  }
+  const profit = owners.profit;
+  const [supplierDue, treasury] = await Promise.all([
     // Only the total is needed here. businessCapitalSummary would answer it too,
     // but it values every variant's stock and rebuilds every partner balance on
     // the way — a lot of database for one number on a path someone is waiting on.
     supplierDueTotal(workspaceId),
     treasuryBalance(workspaceId),
   ]);
-  const left = profit.distributableProfit;
+  const left = owners.distributable;
   const beyondProfit = beyondDistributableProfit(left, d.amount);
 
   // Both reasons are gathered before anything is returned, and both go into the
@@ -152,6 +164,7 @@ export async function createDistribution(
       // Checked here rather than before the transaction: two distributions
       // approved at the same moment would otherwise both pass and overdraw.
       await assertTreasuryCovers(tx, workspaceId, d.amount);
+      if ((await poolStamp(tx, workspaceId)) !== stamp) throw new ConcurrentWrite();
       const distribution = await tx.profitDistribution.create({
       data: {
         workspaceId,

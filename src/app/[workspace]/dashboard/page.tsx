@@ -11,7 +11,6 @@ import {
   overdueOrders,
   paidNotDeposited,
   totalDue,
-  totalBusinessProfit,
   treasuryBalance,
 } from "@/lib/finance";
 import { businessMoneyPosition } from "@/lib/business-position";
@@ -20,6 +19,7 @@ import { dhakaDayEnd, dhakaDayStart, dhakaMonthStart, dhakaToday } from "@/lib/d
 import { computeOrderTotals, orderNetProfit } from "@/lib/orders";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { PartnerShareTable } from "@/components/dashboard/partner-share-table";
+import { ownersDistributable } from "@/lib/investors/owner-view";
 import { PageHeader } from "@/components/ui/page-header";
 import { buttonVariants } from "@/components/ui/button";
 import { StatGrid, StatTile } from "@/components/ui/stat-tile";
@@ -83,7 +83,7 @@ export default async function DashboardPage({
     memberCount,
     alerts,
     overdue,
-    profit,
+    owners,
     treasury,
     monthExpenses,
     monthOrders,
@@ -96,7 +96,7 @@ export default async function DashboardPage({
       prisma.membership.count({ where: { workspaceId } }),
       computeInventoryAlerts(workspaceId),
       overdueOrders(workspaceId),
-      totalBusinessProfit(workspaceId),
+      ownersDistributable(workspaceId),
       treasuryBalance(workspaceId),
       // The whole cost of running the shop this month, not just the ads. The
       // ad-spend tile reads its figure out of the same object, so the two
@@ -123,6 +123,7 @@ export default async function DashboardPage({
       canViewTreasury ? paidNotDeposited(workspaceId) : Promise.resolve([]),
       canViewTreasury ? totalDue(workspaceId) : Promise.resolve(null),
     ]);
+  const { profit } = owners;
   const monthAdSpend = monthExpenses.adSpend;
 
   let monthRevenue = 0;
@@ -180,7 +181,7 @@ export default async function DashboardPage({
       // showed a partner the same "your share" every month however much of it
       // they had already been paid — a figure that only ever went up, for money
       // that had already left.
-      profit.distributableProfit,
+      owners.distributable,
     );
     const visible = new Set(scoped.map((p) => p.userId));
     partnerShares = cuts
@@ -451,12 +452,17 @@ export default async function DashboardPage({
         <Card className="animate-in fade-in-0 slide-in-from-bottom-2 fill-mode-both duration-300 delay-300">
           <CardHeader className="flex flex-row items-center justify-between gap-2 space-y-0">
             <CardTitle className="text-base">
-              Partner profit share — <Money value={profit.distributableProfit} /> still
+              Partner profit share — <Money value={owners.distributable} /> still
               to distribute
               {profit.distributed > 0 && (
                 <span className="ml-1 font-normal text-muted-foreground">
                   (earned <Money value={profit.netProfit} />, paid out{" "}
                   <Money value={profit.distributed} />)
+                </span>
+              )}
+              {owners.investorShare !== 0 && (
+                <span className="ml-1 font-normal text-muted-foreground">
+                  · investors&apos; part <Money value={owners.investorShare} /> taken off
                 </span>
               )}
             </CardTitle>

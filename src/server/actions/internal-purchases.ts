@@ -17,6 +17,7 @@ import { failed, type ActionFailure } from "@/lib/form";
 import { diffFields, recordActivity } from "@/lib/activity";
 import { dhakaDateField } from "@/lib/date-field";
 import { round2 } from "@/lib/money";
+import { equipmentRefusal } from "@/lib/investors/pool-guards";
 
 export type ActionResult = { ok: true } | ActionFailure;
 
@@ -149,6 +150,8 @@ export async function createInternalPurchase(
   const supplier = await resolveSupplier(workspaceId, d.supplierId);
 
   const cost = round2(d.cost * d.quantity);
+  const unspread = await equipmentRefusal(workspaceId, { ...d, total: cost });
+  if (unspread) return unspread;
 
   let itemId: string;
   try {
@@ -262,6 +265,8 @@ export async function updateInternalPurchase(
   const creditTo = creditedPartnerId({ paidByPartnerId, paidFromTreasury, onCredit });
   const supplier = await resolveSupplier(workspaceId, d.supplierId);
   const newCost = round2(d.cost * d.quantity);
+  const unspread = await equipmentRefusal(workspaceId, { ...d, total: newCost });
+  if (unspread) return unspread;
   const wasTreasuryFunded = existing.paidFromTreasury;
   const oldEntryAmount = existing.treasuryEntry ? Number(existing.treasuryEntry.amount) : 0;
 

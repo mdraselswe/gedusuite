@@ -4,6 +4,13 @@ import { dirname, resolve } from "node:path";
 import { resetDatabase } from "./harness";
 import { buildDataset, type DatasetResult } from "../../scripts/demo/dataset";
 import { computeFigures } from "./golden-figures";
+import { businessCapitalSummary, partnerBalances, totalBusinessProfit } from "@/lib/finance";
+import {
+  balancesWithInvestors,
+  investorEarmark,
+  ownersCapital,
+  ownersDistributable,
+} from "@/lib/investors/owner-view";
 
 /**
  * Golden Master: a fixed business, built through the real actions, whose money
@@ -46,5 +53,20 @@ describe("golden master", () => {
     }
     const expected = JSON.parse(readFileSync(BASELINE, "utf8"));
     expect(JSON.parse(text)).toEqual(expected);
+  });
+
+  it("the owners' screens show the same figures while nobody has invested", async () => {
+    const ws = result.workspaceId;
+    const [balances, capital, profit] = await Promise.all([
+      partnerBalances(ws), businessCapitalSummary(ws), totalBusinessProfit(ws),
+    ]);
+    expect((await balancesWithInvestors(ws)).partners).toEqual(balances);
+    // Reading the ledger a second way, in owner-view, must be the same reading.
+    expect((await balancesWithInvestors(ws, true)).partners).toEqual(balances);
+    expect(await ownersCapital(ws)).toEqual({ ...capital, investorInvested: 0, investorSpend: 0 });
+    expect(await ownersDistributable(ws)).toEqual({
+      profit, investorShare: 0, limit: null, distributable: profit.distributableProfit,
+    });
+    expect((await investorEarmark(ws)).total).toBe(0);
   });
 });

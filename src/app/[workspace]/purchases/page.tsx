@@ -7,6 +7,7 @@ import { PurchaseManager } from "@/components/purchases/purchase-manager";
 import { treasuryBalance } from "@/lib/finance";
 import { variantFullName } from "@/lib/variants";
 import { Pagination, parsePage } from "@/components/ui/pagination";
+import { EarmarkNotice } from "@/components/investors/earmark-notice";
 import { PageHeader } from "@/components/ui/page-header";
 import { ShoppingCart } from "lucide-react";
 import { Money } from "@/components/ui/money";
@@ -204,6 +205,7 @@ export default async function PurchasesPage({
 
   return (
     <div className="space-y-6">
+      <EarmarkNotice workspaceId={access.workspaceId} />
       <PageHeader
         icon={<ShoppingCart />}
         color="orange"

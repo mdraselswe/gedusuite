@@ -60,6 +60,7 @@ type Entry = DhakaStamp & {
   fromDistribution: boolean;
   fromBoost: boolean;
   fromPayout: boolean;
+  fromInvestor: boolean;
 };
 type SharePartner = { id: string; label: string; percent: number };
 type Distribution = DhakaStamp & {
@@ -113,6 +114,8 @@ export function TreasuryManager({
   heldCash,
   notDeposited,
   distributableProfit,
+  investorShare = 0,
+  poolOpen = false,
   netProfit,
   alreadyDistributed,
   supplierDues,
@@ -129,6 +132,10 @@ export function TreasuryManager({
   notDeposited: NotDeposited[];
   /** What is LEFT to hand out — earnings less everything already distributed. */
   distributableProfit: number;
+  /** Investors' part of the profit, already off the figure above. */
+  investorShare?: number;
+  /** While investors' money is working, an entry has to say what it was. */
+  poolOpen?: boolean;
   /** Lifetime earnings, shown so the remaining figure can be explained. */
   netProfit: number;
   /** Total of every distribution made so far. */
@@ -360,7 +367,7 @@ export function TreasuryManager({
       ],
       match: (e, v) => {
         if (v === "manual") {
-          return !e.fromDeposit && !e.fromOrder && !e.fromPurchase && !e.fromDistribution && !e.fromBoost && !e.fromPayout;
+          return !e.fromDeposit && !e.fromOrder && !e.fromPurchase && !e.fromDistribution && !e.fromBoost && !e.fromPayout && !e.fromInvestor;
         }
         if (v === "deposit") return e.fromDeposit;
         if (v === "order") return e.fromOrder;
@@ -406,9 +413,24 @@ export function TreasuryManager({
     const fd = new FormData(e.currentTarget);
     fd.set("type", type);
     fd.set("partnerId", partnerId === NONE ? "" : partnerId);
-    const res = await createTreasuryEntry(slug, fd);
+    let res = await createTreasuryEntry(slug, fd);
+    if (!res.ok && "confirm" in res) {
+      const yes = await confirmDialog({
+        title: "investor-দের টাকায় হাত পড়বে",
+        description: res.error,
+        confirmText: "তবুও করুন",
+        destructive: true,
+      });
+      if (!yes) return setLoading(false);
+      fd.set("confirmEarmark", "true");
+      res = await createTreasuryEntry(slug, fd);
+    }
     setLoading(false);
-    if (!res.ok) return toast.error(res.error);
+    if (!res.ok) {
+      setFormError(res);
+      return toast.error(res.error);
+    }
+    setFormError(null);
     toast.success("Entry added");
     (e.target as HTMLFormElement).reset();
     setAmount("");
@@ -1041,6 +1063,24 @@ export function TreasuryManager({
               <Field name="source" label="Source" error={formError} hint="What this money was for" required>
                 <Input name="source" required placeholder="Sales, Rent, …" />
               </Field>
+              {poolOpen && (
+                <Field name="poolKind" label="এটা কী ছিল" error={formError} required>
+                  <select
+                    name="poolKind"
+                    required
+                    defaultValue=""
+                    className="h-9 w-full rounded-lg border border-input bg-background px-2.5 text-sm"
+                  >
+                    <option value="" disabled>বাছুন</option>
+                    <option value="EXPENSE">ব্যবসার খরচ</option>
+                    {type === "IN" && <option value="OTHER_INCOME">অন্য আয়</option>}
+                    {type === "OUT" && <option value="OWNER_DRAW">মালিকের তোলা</option>}
+                    <option value="OWNER_SALARY">মালিকের বেতন</option>
+                    {type === "OUT" && <option value="OWNER_COST">মালিকের ব্যক্তিগত খরচ</option>}
+                    <option value="CORRECTION">গরমিল সংশোধন</option>
+                  </select>
+                </Field>
+              )}
               <div className="space-y-2">
                 <Label>Partner (optional)</Label>
                 <Select
@@ -1156,6 +1196,11 @@ export function TreasuryManager({
               {/* Spelled out, because "distributable profit" going down after a
                   payout is otherwise indistinguishable from the business having
                   had a bad month. */}
+              {investorShare !== 0 && (
+                <p className="text-xs">
+                  Investors&apos; part, <Money value={investorShare} />, is already taken off.
+                </p>
+              )}
               {alreadyDistributed > 0 && (
                 <p className="text-xs">
                   Earned <Money value={netProfit} /> in total, <Money value={alreadyDistributed} />{" "}
@@ -1332,6 +1377,8 @@ export function TreasuryManager({
                           <span className="text-xs text-muted-foreground">from boosting</span>
                         ) : e.fromPayout ? (
                           <span className="text-xs text-muted-foreground">from courier payout</span>
+                        ) : e.fromInvestor ? (
+                          <span className="text-xs text-muted-foreground">investor</span>
                         ) : (
                           <Button variant="ghost" size="sm" onClick={() => onDelete(e.id)}>
                             Delete

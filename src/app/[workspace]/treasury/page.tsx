@@ -10,11 +10,13 @@ import {
   totalDue,
   paidNotDeposited,
   supplierDues,
-  totalBusinessProfit,
 } from "@/lib/finance";
 import { serverT } from "@/lib/session";
 import { TreasuryManager } from "@/components/treasury/treasury-manager";
 import { Pagination, parsePage } from "@/components/ui/pagination";
+import { EarmarkNotice } from "@/components/investors/earmark-notice";
+import { ownersDistributable } from "@/lib/investors/owner-view";
+import { runningPool } from "@/lib/investors/pool-guards";
 import { PageHeader } from "@/components/ui/page-header";
 import { Money } from "@/components/ui/money";
 import { formatMoney, round2, toneForBalance } from "@/lib/money";
@@ -42,7 +44,7 @@ export default async function TreasuryPage({
 
   const [
     balance,
-    profit,
+    owners,
     entryCount,
     entries,
     partners,
@@ -56,7 +58,7 @@ export default async function TreasuryPage({
       treasuryBalance(workspaceId),
       // Shown beside the balance when distributing: the treasury says what
       // cash is there, this says whether any of it was earned.
-      totalBusinessProfit(workspaceId),
+      ownersDistributable(workspaceId),
       prisma.treasuryEntry.count({ where: { workspaceId } }),
       prisma.treasuryEntry.findMany({
         where: { workspaceId },
@@ -85,6 +87,9 @@ export default async function TreasuryPage({
       supplierDues(workspaceId),
     ]);
 
+  const { profit } = owners;
+  const pool = await runningPool(workspaceId);
+
   // Keep OVERDUE_PAYMENT notifications reconciled (7-day threshold).
   await refreshOverdueAlerts(workspaceId);
 
@@ -108,6 +113,7 @@ export default async function TreasuryPage({
     fromDistribution: !!e.distributionId,
     fromBoost: !!e.boostSpendId,
     fromPayout: !!e.courierPayoutId,
+    fromInvestor: !!e.investorTxnId,
   }));
 
   // Paid for, not banked yet: sitting in the courier's app until it remits, or
@@ -214,6 +220,7 @@ export default async function TreasuryPage({
           </div>
         }
       />
+      <EarmarkNotice workspaceId={workspaceId} always />
       <TreasuryManager
         slug={slug}
         balance={balance}
@@ -223,7 +230,9 @@ export default async function TreasuryPage({
         distributions={distributionRows}
         overdue={allDue}
         heldCash={heldCash}
-        distributableProfit={profit.distributableProfit}
+        distributableProfit={owners.distributable}
+        investorShare={owners.investorShare}
+        poolOpen={!!pool}
         netProfit={profit.netProfit}
         alreadyDistributed={profit.distributed}
         supplierDues={owedToSuppliers}

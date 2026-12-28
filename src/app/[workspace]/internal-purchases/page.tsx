@@ -6,6 +6,8 @@ import { InternalPurchaseManager } from "@/components/internal-purchases/interna
 import { treasuryBalance } from "@/lib/finance";
 import { serverT } from "@/lib/session";
 import { Pagination, parsePage } from "@/components/ui/pagination";
+import { EarmarkNotice } from "@/components/investors/earmark-notice";
+import { runningPool } from "@/lib/investors/pool-guards";
 import { PageHeader } from "@/components/ui/page-header";
 import { ClipboardList } from "lucide-react";
 import { Money } from "@/components/ui/money";
@@ -33,6 +35,7 @@ export default async function InternalPurchasesPage({
     canEdit: can(access.role, "internal-purchases", "edit", access.permissions),
   };
 
+  const pool = await runningPool(access.workspaceId);
   const [itemCount, items, partners, allCostQuantities, treasury] = await Promise.all([
     prisma.internalPurchase.count({ where: { workspaceId: access.workspaceId } }),
     prisma.internalPurchase.findMany({
@@ -84,6 +87,7 @@ export default async function InternalPurchasesPage({
 
   return (
     <div className="space-y-6">
+      <EarmarkNotice workspaceId={access.workspaceId} />
       <PageHeader
         icon={<ClipboardList />}
         color="indigo"
@@ -100,6 +104,7 @@ export default async function InternalPurchasesPage({
         items={rows}
         partnerOptions={partnerOptions}
         treasuryBalance={treasury}
+        equipment={pool ? { min: Number(pool.equipmentSpreadMin), months: pool.equipmentSpreadMonths } : null}
         perms={perms}
       />
       <Pagination

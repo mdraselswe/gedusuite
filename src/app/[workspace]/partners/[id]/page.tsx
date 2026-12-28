@@ -3,7 +3,7 @@ import { notFound, redirect } from "next/navigation";
 import { workspaceAccess } from "@/lib/authz";
 import { can } from "@/lib/rbac";
 import { prisma } from "@/lib/prisma";
-import { partnerBalances } from "@/lib/finance";
+import { balancesWithInvestors } from "@/lib/investors/owner-view";
 import { derivedSource } from "@/lib/partner-credit";
 import { PartnerTxnManager } from "@/components/partners/partner-txn-manager";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -35,7 +35,7 @@ export default async function PartnerDetailPage({
   // Full transparency model: any member with partners-view access can open
   // any partner's ledger (matches the list page). Writes stay role-gated.
 
-  const balances = (await partnerBalances(access.workspaceId)).get(partner.id);
+  const balances = (await balancesWithInvestors(access.workspaceId)).partners.get(partner.id);
   const canAdd =
     can(access.role, "partners", "add", access.permissions) &&
     (access.role !== "PARTNER" || partner.userId === access.userId);
