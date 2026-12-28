@@ -1,0 +1,223 @@
+import { amountInWords } from "./amount-in-words";
+import { bn, PAYOUT_MODE_LABEL } from "./contract-kinds";
+import type { TermSettings } from "./contract-rules";
+import { bnDay, pc, pc2, tk, type Block, type Business, type Doc, type DocumentKind } from "./document";
+import type { Rate } from "./entitlement";
+import { FILTER_LABEL, HISTORY_EVENTS, type HistoryRow } from "./history";
+import { LINE_LABEL, PROFIT_LINE_LABEL, ROUTE_LABEL } from "./labels";
+import { shareBps } from "./pool-valuation";
+import { toPaisa } from "./paisa";
+import type { SettlementSnapshot } from "./pool-write";
+
+/** The papers that follow a contract: receipt, statement, change of terms, leaving. */
+
+export type PaperHead = { number: string; day: string; business: Business; investor: string; contractNumber: string };
+
+const paper = (kind: DocumentKind, title: string, h: PaperHead, blocks: Block[]): Doc => ({
+  v: 1, kind, title, number: h.number, version: 1, day: h.day, business: h.business, investor: h.investor, cover: false, blocks,
+});
+const p = (text: string, bold = false): Block => ({ t: "p", text, bold });
+const both = (h: PaperHead): Block => ({
+  t: "sign", people: [{ role: `ব্যবসার পক্ষে${h.business.signerRole ? `, ${h.business.signerRole}` : ""}`, name: h.business.signer }, { role: "বিনিয়োগকারী", name: h.investor }],
+});
+
+/** Given when the money starts working: the final share is only known then. */
+export function receiptPaper(h: PaperHead, d: {
+  amount: number; capital: number; total: number; signedBps: number | null;
+  received: { day: string; amount: number; method: string | null }[];
+  valuation: { key: string; amount: number }[];
+  startsOn: string; endDay: string; dates: string[]; rate: Rate;
+}): Doc {
+  return paper("RECEIPT", "টাকা পাওয়ার রসিদ", h, [
+    p(`${h.investor}-এর কাছ থেকে চুক্তি ${h.contractNumber}-এর অধীনে ${tk(d.amount)} (কথায়: ${amountInWords(d.amount)}) পাওয়া গেছে। এই রসিদ চুক্তির অংশ।`),
+    { t: "table", head: ["কবে পাওয়া", "মাধ্যম", "টাকা"], right: [2], rows: d.received.map((r) => [bnDay(r.day), r.method ?? "", tk(r.amount)]) },
+    {
+      t: "table",
+      rows: [
+        ["খাটানো শুরু", `${bnDay(h.day)}। ${bnDay(d.startsOn)} থেকে লাভ-লসে অংশ নেবে`],
+        ["মেয়াদ শেষ", bnDay(d.endDay)],
+        ["তাঁর মূলধন এখন", tk(d.capital)],
+        ["ব্যবসার মোট মূলধন", tk(d.total)],
+        ["চূড়ান্ত অংশ", `${pc2(shareBps(toPaisa(d.capital), toPaisa(d.total)))}${d.signedBps === null ? "" : ` (সইয়ের সময় ছিল ${pc2(d.signedBps)})`}`],
+        ["লাভের ভাগ", `${d.rate.of === "TOTAL" ? "মোট লাভের" : "নিজের অংশের লাভের"} ${pc(d.rate.bps)}`],
+      ],
+    },
+    { t: "h", text: "যে মূল্যায়নে অংশ ঠিক হলো" },
+    { t: "table", head: ["খাত", "টাকা"], right: [1], total: true, rows: [
+      ...d.valuation.filter((l) => l.amount !== 0).map((l) => [LINE_LABEL[l.key] ?? l.key, tk(l.amount, true)]),
+      ["এই টাকা খাটার আগে মোট মূলধন", tk(d.valuation.reduce((s, l) => s + Math.round(l.amount * 100), 0) / 100)],
+    ] },
+    { t: "h", text: "হিসাবের দিন" },
+    p(d.dates.map(bnDay).join(" · ")),
+    both(h),
+  ]);
+}
+
+export type StatementFigures = {
+  cycle: number; asOf: string; poolProfit: number; previous: number; entitled: number;
+  refilled: number; profit: number; loss: number; taken: number; due: number; value: number;
+  mode: TermSettings["payoutMode"]; payoutDay: boolean; disputeDays: number; snapshot: SettlementSnapshot;
+};
+
+/** One cycle on a page: every figure with the sum behind it. */
+export function statementPaper(h: PaperHead, s: StatementFigures): Doc {
+  const blocks: Block[] = [
+    p(`চুক্তি ${h.contractNumber} · হিসাব নম্বর ${bn(s.cycle)} · ${bnDay(s.asOf)} পর্যন্ত`),
+  ];
+  for (const e of s.snapshot.periods) {
+    const share = pc2(shareBps(toPaisa(e.capital), toPaisa(e.totalCapital)));
+    const loss = e.profit < 0;
+    blocks.push(
+      { t: "h", text: `${bnDay(e.from)} থেকে ${bnDay(e.to)}` },
+      {
+        t: "table", head: ["ব্যবসার হিসাব", "টাকা"], right: [1], total: true,
+        rows: [
+          ...(e.sales ? [["শেষ হওয়া অর্ডারে বিক্রি (ডেলিভারি চার্জসহ)", tk(e.sales, true)], ["ওই অর্ডারগুলোর মাল ও কুরিয়ার খরচ", tk(ordersOf(e) - e.sales, true)]] : []),
+          ...e.lines.filter((l) => !e.sales || l.key !== "orders").map((l) => [PROFIT_LINE_LABEL[l.key] ?? l.key, tk(l.amount, true)]),
+          [loss ? "এই সময়ের লস" : "এই সময়ের লাভ", tk(e.profit, true)],
+        ],
+      },
+      {
+        t: "table",
+        rows: [
+          ["তাঁর অংশ", `${tk(e.capital)} ÷ ${tk(e.totalCapital)} = ${share}`],
+          ["সূত্র", loss ? `${tk(Math.abs(e.profit))} লস × ${share}` : e.rateOf === "TOTAL" ? `${tk(e.profit)} × ${pc(e.rateBps)}` : `${tk(e.profit)} × ${share} × ${pc(e.rateBps)}`],
+          ...(e.runningOrders ? [["এখনো চলমান অর্ডার", `${bn(e.runningOrders)}টি, শেষ হলে পরের হিসাবে আসবে`]] : []),
+        ],
+      },
+    );
+  }
+  const undrawn = Math.round((s.snapshot.undrawn - s.due) * 100) / 100;
+  blocks.push(
+    { t: "h", text: "তাঁর হিসাব" },
+    {
+      t: "table", right: [1], total: true,
+      rows: [
+        ["আগের হিসাব পর্যন্ত মোট ফল", tk(s.previous, true)],
+        ...(s.refilled > 0 ? [["এবার আগের লস পূরণ", tk(s.refilled, true)]] : []),
+        ...(s.profit > 0 ? [["এবার লাভ", tk(s.profit, true)]] : []),
+        ...(s.loss !== 0 ? [["এবার লস", tk(-Math.abs(s.loss), true)]] : []),
+        ["এখন পর্যন্ত মোট ফল", tk(s.entitled, true)],
+        ["আগে নেওয়া লাভ", tk(s.taken)],
+        ["এবার দেওয়া হবে", tk(s.due)],
+      ],
+    },
+    {
+      t: "table", right: [1],
+      rows: [
+        ["মূলধন এখন (লস বাদে)", tk(s.snapshot.capital)],
+        [s.mode === "PAY_EACH" ? "এবার দেওয়ার পর না-তোলা লাভ" : "জমা থাকা লাভ", tk(undrawn > 0 ? undrawn : 0)],
+        ["সেদিন তাঁর পুরো অংশের মূল্য", tk(s.value)],
+        ["লাভ দেওয়ার ধরন", PAYOUT_MODE_LABEL[s.mode]],
+      ],
+    },
+    p(`এই হিসাব পাওয়ার দিন বাদে ${bn(s.disputeDays)} দিনের মধ্যে আপত্তি না জানালে এটি গৃহীত বলে ধরা হবে। এটি আগের সময়ের ফল, ভবিষ্যতের প্রতিশ্রুতি নয়।`),
+  );
+  return paper("STATEMENT", "লাভ-লসের হিসাব", h, blocks);
+}
+const ordersOf = (e: SettlementSnapshot["periods"][number]) =>
+  e.lines.find((l) => l.key === "orders")?.amount ?? 0;
+
+const EXIT_ROUTE = { CASH_OR_SELL: "নগদে, না কুলালে মাল বেচে ধাপে ধাপে", FIXED_INSTALMENTS: "ঠিক করা মূল্যে কিস্তিতে" };
+const termRows = (t: TermSettings): [string, string][] => [
+  ["কত দিন পর পর হিসাব", `${bn(t.settlementEveryDays)} দিন`],
+  ["লাভ দেওয়া", PAYOUT_MODE_LABEL[t.payoutMode]],
+  ["জমা লাভ দেওয়ার সময়", t.payoutMode === "ACCUMULATE" ? `${bn(t.payoutEveryDays)} দিন` : "প্রযোজ্য নয়"],
+  ["যত দিন টাকা তোলা যাবে না", `${bn(t.lockInDays)} দিন`],
+  ["তোলার আগে জানানো", `${bn(t.exitNoticeDays)} দিন`],
+  ["শোধের সময়", `${bn(t.exitPayWithinDays)} দিন`],
+  ["তোলার পথ", EXIT_ROUTE[t.exitRoute]],
+  ["আপত্তির সময়", `${bn(t.disputeDays)} দিন`],
+];
+
+export function addendumPaper(h: PaperHead, d: { from: TermSettings; to: TermSettings; effectiveDay: string }): Doc {
+  const after = termRows(d.to);
+  const rows = termRows(d.from).map(([k, v], i) => [k, v, after[i][1]]).filter(([, a, b]) => a !== b);
+  return paper("ADDENDUM", "চুক্তির সংযোজনী", h, [
+    p(`চুক্তি ${h.contractNumber}-এর নিচের শর্তগুলো ${bnDay(d.effectiveDay)} তারিখের হিসাবের পর থেকে বদলাবে। ওই দিন পর্যন্ত আগের শর্ত চলবে।`),
+    rows.length
+      ? { t: "table", head: ["শর্ত", "আগে", "এখন থেকে"], rows }
+      : p("কোনো শর্ত বদলায়নি।"),
+    p("চুক্তির বাকি সব ধারা আগের মতোই থাকবে। এই সংযোজনী মূল চুক্তির অংশ।"),
+    { t: "table", rows: [["সইয়ের তারিখ", ""], ["স্থান", ""]] },
+    both(h),
+    { t: "sign", people: [{ role: "সাক্ষী ১", name: "" }, { role: "সাক্ষী ২", name: "" }] },
+  ]);
+}
+
+/** What their part was worth on the way out, and how it will be paid. */
+export function exitPaper(h: PaperHead, d: {
+  value: number; profitPart: number; capitalPart: number; put: number; result: number; route: keyof typeof ROUTE_LABEL; payWithin: number; partial: boolean;
+}): Doc {
+  return paper("EXIT", d.partial ? "আংশিক টাকা তোলার হিসাব" : "বের হওয়ার মূল্যায়ন", h, [
+    p(`চুক্তি ${h.contractNumber} · মূল্যায়নের দিন ${bnDay(h.day)}`),
+    { t: "table", right: [1], total: true, rows: [
+      ["মোট দেওয়া মূলধন", tk(d.put)],
+      ["এই দিন পর্যন্ত লাভ-লসের মোট ফল", tk(d.result, true)],
+      ["না-তোলা লাভ থেকে", tk(d.profitPart)],
+      ["মূলধন থেকে (লস বাদে)", tk(d.capitalPart)],
+      [d.partial ? "এবার তোলা" : "মোট পাওনা", tk(d.value)],
+    ] },
+    p(`কথায়: ${amountInWords(d.value)}`),
+    p(d.partial
+      ? "বাকি অংশ আগের মতোই লাভ-লসে থাকবে, নতুন অনুপাতে।"
+      : `শোধের পথ: ${ROUTE_LABEL[d.route]}। সময়: ${bn(d.payWithin)} দিনের মধ্যে। তাঁর সময়ের পুরোনো অর্ডারের জন্য একবার শেষ সমন্বয় হবে, এরপর আর নয়।`),
+    both(h),
+  ]);
+}
+
+/** Nothing left between them. Signed once everything is paid. */
+export function releasePaper(h: PaperHead, d: { value: number; adjustment: number; paid: number; startDay: string; put: number; received: number }): Doc {
+  const left = Math.round((d.value + d.adjustment - d.paid) * 100) / 100;
+  return paper("RELEASE", "চূড়ান্ত নিষ্পত্তি ও দায়মুক্তিপত্র", h, [
+    p(`চুক্তি ${h.contractNumber} · শুরু ${bnDay(d.startDay)}`),
+    { t: "table", right: [1], total: true, rows: [
+      ["বের হওয়ার দিনের মূল্য", tk(d.value)],
+      ["পুরোনো অর্ডারের শেষ সমন্বয়", tk(d.adjustment, true)],
+      ["এই মূল্য থেকে দেওয়া হয়েছে", tk(d.paid)],
+      ["সইয়ের আগে দিতে হবে", tk(left)],
+    ] },
+    { t: "table", right: [1], rows: [["পুরো মেয়াদে মূলধন হিসেবে দিয়েছেন", tk(d.put)], ["বাকি অঙ্কসহ মোট ফেরত ও লাভ পেয়েছেন", tk(d.received + left)]] },
+    { t: "box", text: "উপরের সব টাকা বুঝে পাওয়ার পর এই চুক্তি থেকে দুই পক্ষের কারও কাছে কারও আর কোনো পাওনা বা দাবি রইল না। পরে পুরোনো কোনো অর্ডারে লাভ বা লস হলে তা ব্যবসার।" },
+    { t: "table", rows: [["সইয়ের তারিখ", ""], ["স্থান", ""]] },
+    both(h),
+    { t: "sign", people: [{ role: "সাক্ষী ১", name: "" }, { role: "সাক্ষী ২", name: "" }] },
+  ]);
+}
+
+/** Any filtered piece of the history, exactly the rows on the screen. */
+export function historyPaper(h: PaperHead, d: {
+  badges: string[]; from: string | null; to: string; opening: number; closing: number; rows: HistoryRow[]; numbers: Map<string, string>; filter?: string;
+}): Doc {
+  return paper("HISTORY", "বিনিয়োগের history", h, [
+    p(`${h.investor} · ${d.badges.join(", ")}`, true),
+    p(`সময়: ${d.from ? bnDay(d.from) : "শুরু"} থেকে ${bnDay(d.to)}${d.filter && d.filter !== "all" ? ` · ${FILTER_LABEL[d.filter]}` : ""}`),
+    {
+      t: "table", head: ["তারিখ", "ঘটনা", "চুক্তি", "অঙ্ক", "তাঁর পাওনা"], right: [3, 4], total: true,
+      rows: [
+        ["", "শুরুর জের", "", "", tk(d.opening)],
+        ...d.rows.map((r) => [bnDay(r.day), HISTORY_EVENTS[r.event], d.numbers.get(r.contractId) ?? "", r.amount === null ? "" : tk(r.amount, true), tk(r.owed)]),
+        ["", "শেষের জের", "", "", tk(d.closing)],
+      ],
+    },
+    p("পাওনা শেষ বন্ধ করা হিসাব পর্যন্ত। চলমান সময়ের আনুমানিক লাভ-লস এতে নেই। এটি আগের ফল, ভবিষ্যতের প্রতিশ্রুতি নয়।"),
+  ]);
+}
+
+/** One cell of a CSV. Text a spreadsheet would run as a formula is defused. */
+export function csvCell(v: string | number | null): string {
+  if (v === null) return "";
+  if (typeof v === "number") return String(v);
+  const safe = /^[=+\-@\t\r]/.test(v) ? `'${v}` : v;
+  return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+}
+
+export function historyCsv(d: { opening: number; closing: number; rows: HistoryRow[]; numbers: Map<string, string> }): string {
+  const lines: (string | number | null)[][] = [
+    ["তারিখ", "ঘটনা", "চুক্তি", "অঙ্ক", "তাঁর পাওনা", "নোট"],
+    ["", "শুরুর জের", "", null, d.opening, ""],
+    ...d.rows.map((r) => [r.day, HISTORY_EVENTS[r.event], d.numbers.get(r.contractId) ?? "", r.amount, r.owed, r.note ?? ""]),
+    ["", "শেষের জের", "", null, d.closing, ""],
+  ];
+  return "\uFEFF" + lines.map((l) => l.map(csvCell).join(",")).join("\r\n") + "\r\n";
+}

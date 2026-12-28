@@ -13,7 +13,7 @@ import { ACK_LABEL, PROFIT_LINE_LABEL } from "@/lib/investors/labels";
 import { bn } from "@/lib/investors/contract-kinds";
 import { ackState } from "@/lib/investors/settlement";
 import { dhakaToday } from "@/lib/dhaka-time";
-import type { SettlementSnapshot } from "@/lib/investors/pool-write";
+import { statementNumber, type SettlementSnapshot } from "@/lib/investors/pool-write";
 
 /** পুরো হিসাব: the locked working behind one settlement. Nothing is recalculated. */
 export default async function SettlementPage({ params }: {
@@ -34,6 +34,9 @@ export default async function SettlementPage({ params }: {
     select: { id: true, orderNo: true },
   });
   const number = new Map(orders.map((o) => [o.id, o.orderNo]));
+  const paper = await prisma.contractDocument.findFirst({
+    where: { workspaceId: access.workspaceId, contractId: s.contractId, kind: "STATEMENT", number: statementNumber(s.contract.number, s.cycle) }, select: { id: true },
+  });
   const n = (v: unknown) => Number(v);
   const paid = s.txns.filter((t) => t.type === "PROFIT_PAID").reduce((a, t) => a + n(t.amount), 0);
 
@@ -41,7 +44,12 @@ export default async function SettlementPage({ params }: {
     <div className="space-y-6">
       <PageHeader
         icon={<HandCoins />} color="indigo" title={`${s.contract.number} · চক্র ${bn(s.cycle)}`}
-        action={<Link href={`/${slug}/investors/${id}`} className="text-sm underline">{s.contract.investor.name}</Link>}
+        action={
+          <span className="flex gap-4 text-sm">
+            {paper && <Link href={`/${slug}/investors/${id}/papers/${paper.id}`} className="font-medium underline">PDF</Link>}
+            <Link href={`/${slug}/investors/${id}`} className="underline">{s.contract.investor.name}</Link>
+          </span>
+        }
       />
       <p className="text-sm text-muted-foreground">{bn(s.asOfDay)} পর্যন্ত হিসাব, তালাবদ্ধ। এর পরে কিছু বদলালে পরের চক্রে আসবে।</p>
       <div className="grid gap-6 lg:grid-cols-2">

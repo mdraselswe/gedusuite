@@ -20,6 +20,13 @@ export function must<T extends Res>(r: T): T & { id?: string } {
   if (!r.ok) throw new Error(r.error ?? "refused");
   return r;
 }
+/** Everything the paper needs to know about a person, and about the shop. */
+export const DETAILS = {
+  phone: "01700000000", statementTo: "01700000000", fatherName: "করিম উদ্দিন", address: "মিরপুর ১০, ঢাকা", nationalId: "1990123456789",
+  nomineeName: "ফাতেমা", nomineeRelation: "স্ত্রী",
+};
+export const READY = { address: "ইসলামপুর, ঢাকা", phone: "01711111111", signer: "মালিক", signerRole: "স্বত্বাধিকারী", understood: "1" };
+
 let serial = 0;
 export const key = () => `kit-key-${++serial}-${Math.random().toString(36).slice(2)}`;
 
@@ -84,7 +91,7 @@ export class Shop {
     createTreasuryEntry(this.slug, fd({ type: "OUT", amount, source: "খরচ", date, poolKind, confirmEarmark: "true" }));
 
   async contract(name: string, capital: number, over: object = {}) {
-    const investorId = must(await investors.saveInvestor(this.slug, null, fd({ name }))).id!;
+    const investorId = must(await investors.saveInvestor(this.slug, null, fd({ ...DETAILS, name }))).id!;
     const id = must(await investors.saveContract(this.slug, null, fd({
       investorId, kind: "POOL_MUDARABA", capital, ratePercent: 50, termDays: 360, lockInDays: 0, exitNoticeDays: 0, ...over,
     }))).id!;
@@ -92,6 +99,7 @@ export class Shop {
   }
   async sign(id: string) {
     const today = new Date().toISOString().slice(0, 10);
+    must(await investors.makeReady(this.slug, id, fd({ ...READY, plannedDay: today })));
     must(await investors.signContract(this.slug, id, fd({ signedDay: today, signedPlace: "ঢাকা", witnesses: "ক, খ" })));
   }
   deposit = async (id: string, amount: number) =>

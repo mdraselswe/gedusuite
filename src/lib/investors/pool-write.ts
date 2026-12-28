@@ -1,8 +1,12 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { dhakaToday } from "@/lib/dhaka-time";
 import { treasuryBalance } from "@/lib/finance";
 import { ConcurrentWrite, runSerializable } from "@/lib/tx";
+import { computeOrderTotals } from "@/lib/orders";
 import { round2 } from "@/lib/money";
+import { businessOf, storePaper } from "./documents";
+import { statementPaper } from "./papers";
 import { ZERO, fromPaisa, sumPaisa, toPaisa } from "./paisa";
 import { addDays } from "./contract-rules";
 import {
@@ -24,7 +28,7 @@ import {
 import { valuationBlockers, valuationLines } from "./pool-valuation";
 import { PoolRefused, nextPeriod, type NextPeriod, type PoolChange } from "./pool-change";
 import { poolStamp } from "./owner-view";
-import { nextCycle, schedule, settle, type TermsRow } from "./settlement";
+import { nextCycle, schedule, settle, termsOn, type TermsRow } from "./settlement";
 import { extraHoldings } from "./extra-holdings";
 
 /**
@@ -158,7 +162,7 @@ export async function planPeriod(
 }
 
 /** Write the period. Opens the pool if this is its first. Returns the period's id. */
-export async function writePeriod(tx: Prisma.TransactionClient, w: PeriodWrite): Promise<{ poolId: string; periodId: string }> {
+export async function writePeriod(tx: Prisma.TransactionClient, w: PeriodWrite): Promise<{ poolId: string; periodId: string; lines: { key: string; amount: number }[] }> {
   const { now, next, workspaceId } = { ...w, workspaceId: w.now.workspaceId };
   const today = now.books.today;
   const input = grossValuation(now.books, now.extra);
@@ -208,7 +212,7 @@ export async function writePeriod(tx: Prisma.TransactionClient, w: PeriodWrite):
       },
     },
   });
-  return { poolId, periodId: period.id };
+  return { poolId, periodId: period.id, lines: valuation.lines };
 }
 
 /** The cash a pool write may spend: the till less everything held or owed to investors who left. */
@@ -242,7 +246,7 @@ export function dueCycle(c: ContractForCycle, today: string) {
 export type SettlementSnapshot = {
   payable: number;
   periods: {
-    from: string; to: string; capital: number; totalCapital: number; rateBps: number; rateOf: "OWN" | "TOTAL"; profit: number;
+    from: string; to: string; /** What customers were charged on the orders counted. */ sales?: number; capital: number; totalCapital: number; rateBps: number; rateOf: "OWN" | "TOTAL"; profit: number;
     lines: { key: string; amount: number }[];
     orders: { id: string; profit: number; state: string }[];
     runningOrders: number;
@@ -265,6 +269,7 @@ export function cycleFigures(view: PoolView, today: PoolView, c: ContractForCycl
     mode: opts.terms.payoutMode, isPayoutDay: opts.payoutDay,
   });
   const money = view.money.find((m) => m.contractId === c.id)!;
+  const sold = new Map(view.books.orders.map((o) => [o.id, o]));
   const snapshot: SettlementSnapshot = {
     payable: fromPaisa(s.payable),
     periods: eras.map(({ e, i }) => {
@@ -276,6 +281,10 @@ export function cycleFigures(view: PoolView, today: PoolView, c: ContractForCycl
         capital: fromPaisa(part.capital), totalCapital: fromPaisa(total),
         rateBps: part.rate.bps, rateOf: part.rate.of,
         profit: fromPaisa(e.profit),
+        sales: round2(p.profit.orders.reduce((n, o) => {
+          const order = o.state === "REALISED" ? sold.get(o.id) : undefined;
+          return n + (order?.status === "DELIVERED" ? computeOrderTotals(order).customerTotal : 0);
+        }, 0)),
         lines: p.profit.lines.map((l) => ({ key: l.key, amount: fromPaisa(l.amount) })),
         orders: p.profit.orders.map((o) => ({ id: o.id, profit: fromPaisa(o.profit), state: o.state })),
         runningOrders: p.profit.runningOrders,
@@ -298,7 +307,7 @@ export async function writeCycle(
   meta: { payoutDay: boolean; mode: TermsRow["payoutMode"]; userId: string },
 ) {
   const cycle = (c.settlements[c.settlements.length - 1]?.cycle ?? 0) + 1;
-  return tx.investmentSettlement.create({
+  const row = await tx.investmentSettlement.create({
     data: {
       workspaceId: c.workspaceId, contractId: c.id, cycle, asOfDay: day,
       poolProfit: dec(f.poolProfit), poolProfitChange: dec(f.poolProfitChange),
@@ -308,7 +317,24 @@ export async function writeCycle(
       value: dec(f.value), snapshot: f.snapshot, createdById: meta.userId,
     },
   });
+  // The page they are sent, kept as it was: a name or a wording changed later
+  // doesn't change a statement somebody has already read.
+  const [business, who] = [
+    await businessOf(tx, c.workspaceId),
+    await tx.investor.findUniqueOrThrow({ where: { id: c.investorId }, select: { name: true } }),
+  ];
+  await storePaper(tx, c.workspaceId, c.id, statementPaper(
+    { number: statementNumber(c.number, cycle), day: dhakaToday(), business, investor: who.name, contractNumber: c.number },
+    {
+      cycle, asOf: day, poolProfit: dec(f.poolProfit), previous: dec(f.previousEntitled), entitled: dec(f.entitled), refilled: dec(f.refilled),
+      profit: dec(f.profit), loss: dec(f.loss), taken: dec(f.taken), due: dec(f.due), value: dec(f.value),
+      mode: meta.mode, payoutDay: meta.payoutDay, disputeDays: termsOn(c.terms as TermsRow[], day).disputeDays, snapshot: f.snapshot,
+    },
+  ), "LOCKED");
+  return row;
 }
+
+export const statementNumber = (contract: string, cycle: number) => `${contract}-H${cycle}`;
 
 /**
  * Close the books on one contract today, between two cycles.

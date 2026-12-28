@@ -27,9 +27,13 @@ import {
   writeCycle,
   writePeriod,
   type Checks,
+  type PeriodWrite,
   type PoolNowData,
 } from "@/lib/investors/pool-write";
 import { exitDue } from "@/lib/investors/pool-data";
+import { businessOf, nextPaperNumber, storePaper } from "@/lib/investors/documents";
+import { exitPaper, receiptPaper, releasePaper } from "@/lib/investors/papers";
+import { schedule } from "@/lib/investors/settlement";
 
 const get = (f: FormData) => Object.fromEntries([...f.entries()].filter(([, v]) => typeof v === "string"));
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "তারিখ দিন");
@@ -88,6 +92,30 @@ function moneyRow(o: {
 
 const withInvestor = { include: { investor: { select: { name: true, diedDay: true } }, terms: { orderBy: { createdAt: "asc" as const } } } };
 
+type ForPaper = Prisma.InvestmentContractGetPayload<typeof withInvestor>;
+
+async function headFor(tx: Prisma.TransactionClient, c: ForPaper, kind: string, letter: string, today: string) {
+  return {
+    number: await nextPaperNumber(tx, c.id, c.number, kind, letter), day: today,
+    business: await businessOf(tx, c.workspaceId), investor: c.investor.name, contractNumber: c.number,
+  };
+}
+
+/** The receipt, once the final share is known: the last page of the contract. */
+async function writeReceipt(
+  tx: Prisma.TransactionClient, c: ForPaper, plan: PeriodWrite,
+  d: { amount: number; received: { day: string; amount: number; method: string | null }[]; valuation: { key: string; amount: number }[] },
+) {
+  const today = plan.now.books.today;
+  const days = { startDay: c.startDay ?? today, endDay: c.endDay ?? addDays(today, c.termDays) };
+  const mine = plan.next.shares.find((s) => s.contractId === c.id)!.capital;
+  await storePaper(tx, c.workspaceId, c.id, receiptPaper(await headFor(tx, c, "RECEIPT", "R", today), {
+    ...d, capital: fromPaisa(mine), total: fromPaisa(plan.next.ownersCapital + sumPaisa(plan.next.shares.map((s) => s.capital))),
+    signedBps: c.signedShareBps, startsOn: addDays(today, 1), endDay: days.endDay, rate: rateOf(c),
+    dates: schedule(days, c.terms).map((x) => x.day).filter((x) => x > today),
+  }));
+}
+
 /** Whether the ratio on the day is still the one that was signed (৩.১৬). */
 function checkShare(
   c: { signedShareBps: number | null; terms: { shareToleranceBps: number }[]; number: string },
@@ -133,7 +161,17 @@ export async function putMoneyToWork(slug: string, contractId: string, form: For
     checkShare(c, mine, total);
 
     await poolTx(plan.now, async (tx) => {
-      const { poolId, periodId } = await writePeriod(tx, plan);
+      const { poolId, periodId, lines } = await writePeriod(tx, plan);
+      const before = await tx.investorTxn.findFirst({ where: { contractId, type: "CAPITAL_IN" }, orderBy: { createdAt: "desc" } });
+      const came = await tx.investorTxn.findMany({
+        where: { contractId, type: { in: ["HELD_IN", "HELD_RETURNED"] }, ...(before ? { createdAt: { gt: before.createdAt } } : {}) }, orderBy: { createdAt: "asc" },
+      });
+      await writeReceipt(tx, c, plan, {
+        amount: held, valuation: lines,
+        received: came.map((t) => t.type === "HELD_IN"
+          ? { day: t.day, amount: Number(t.amount), method: t.method }
+          : { day: t.day, amount: -Number(t.amount), method: "ফেরত দেওয়া" }),
+      });
       await tx.investorTxn.create({
         data: moneyRow({ workspaceId, c, name: c.investor.name, type: "CAPITAL_IN", amount: held, via: "HELD", what: "মূলধন", periodId }),
       });
@@ -428,6 +466,10 @@ export async function settleExit(slug: string, exitId: string, form: FormData): 
           }
         }
         const once = exit.partialAmount !== null;
+        await storePaper(tx, workspaceId, c.id, exitPaper(await headFor(tx, c, "EXIT", "E", today), {
+          value: total, profitPart: fromPaisa(w.profitPart), capitalPart: fromPaisa(w.capitalPart), put: await putIn(tx, c.id),
+          result: fromPaisa(at.total), route: "CASH", payWithin: c.terms.at(-1)!.exitPayWithinDays, partial: true,
+        }));
         await tx.investorExit.update({
           where: { id: exitId },
           data: once
@@ -438,7 +480,14 @@ export async function settleExit(slug: string, exitId: string, form: FormData): 
       }
 
       if (route === "CASH" || route === "SELL_DOWN") await assertCash(tx, plan.now, value);
-      const { poolId, periodId } = await writePeriod(tx, plan);
+      const { poolId, periodId, lines } = await writePeriod(tx, plan);
+      await storePaper(tx, workspaceId, c.id, exitPaper(await headFor(tx, c, "EXIT", "E", today), {
+        value, profitPart: fromPaisa(at.undrawn), capitalPart: fromPaisa(at.capital), put: await putIn(tx, c.id), result: fromPaisa(at.total),
+        route: route === "SELL_DOWN" ? "CASH" : route, payWithin: c.terms.at(-1)!.exitPayWithinDays, partial: false,
+      }));
+      if (buyer) {
+        await writeReceipt(tx, buyer, plan, { amount: value, valuation: lines, received: [{ day: today, amount: value, method: `${c.number}-এর অংশ কেনা` }] });
+      }
       await tx.investorExit.update({
         where: { id: exitId },
         data: {
@@ -466,6 +515,12 @@ export async function settleExit(slug: string, exitId: string, form: FormData): 
   } catch (e) {
     return refused(e);
   }
+}
+
+/** Capital they have put in with money of their own. */
+async function putIn(tx: Prisma.TransactionClient, contractId: string) {
+  const r = await tx.investorTxn.aggregate({ where: { contractId, type: "CAPITAL_IN" }, _sum: { amount: true } });
+  return Number(r._sum.amount ?? 0);
 }
 
 async function buyerFor(workspaceId: string, id: string | undefined, sellerId: string) {
@@ -519,7 +574,7 @@ export async function finaliseExit(slug: string, exitId: string): Promise<Invest
   try {
     const exit = await prisma.investorExit.findFirst({ where: { id: exitId, workspaceId, status: "PAYING", value: { not: null }, finalisedDay: null } });
     if (!exit) return { ok: false, error: "শেষ সমন্বয় হয়ে গেছে" };
-    const c = await prisma.investmentContract.findFirstOrThrow({ where: { id: exit.contractId } });
+    const c = await prisma.investmentContract.findFirstOrThrow({ where: { id: exit.contractId }, ...withInvestor });
     const now = await readPoolNow(workspaceId);
     const waiting = now.view?.periods.filter((p) => p.row.shares.some((s) => s.contractId === c.id)).reduce((s, p) => s + p.profit.runningOrders, 0) ?? 0;
     if (waiting > 0 && daysBetween(exit.valueDay!, now.books.today) < 30) {
@@ -533,6 +588,12 @@ export async function finaliseExit(slug: string, exitId: string): Promise<Invest
     await poolTx(now, async (tx) => {
       await tx.investorExit.update({ where: { id: exitId }, data: { finalAdjustment: adj, finalisedDay: now.books.today } });
       await tx.investmentContract.update({ where: { id: c.id }, data: { frozenEntitled: round2(Number(c.frozenEntitled) + adj) } });
+      const got = await tx.investorTxn.groupBy({ by: ["type"], where: { contractId: c.id }, _sum: { amount: true } });
+      const sum = (...types: string[]) => round2(got.filter((g) => types.includes(g.type)).reduce((n, g) => n + Number(g._sum.amount ?? 0), 0));
+      await storePaper(tx, workspaceId, c.id, releasePaper(await headFor(tx, c, "RELEASE", "L", now.books.today), {
+        value: Number(exit.value), adjustment: adj, paid: round2(Number(exit.value) - due), startDay: c.startDay!, put: sum("CAPITAL_IN"),
+        received: sum("PROFIT_PAID", "PROFIT_ADVANCE", "CAPITAL_RETURN", "EXIT_PAID"),
+      }));
     });
     await log(gate.access, "InvestorExit", exitId, c.number, `Last correction for ${c.number}: ৳${adj}`);
     return done(slug);
@@ -557,6 +618,7 @@ export async function closeExit(slug: string, exitId: string, form: FormData): P
       if (due !== 0) return `এখনো ${due.toFixed(2)} বাকি`;
       await tx.investorExit.update({ where: { id: exitId }, data: { status: "DONE", releaseDay: signed.data } });
       const c = await tx.investmentContract.update({ where: { id: exit.contractId }, data: { status: "CLOSED", closedDay: signed.data } });
+      await tx.contractDocument.updateMany({ where: { contractId: c.id, kind: "RELEASE" }, data: { status: "SIGNED", signedDay: signed.data } });
       // Nobody else in it: the pool is over, and everything is the owners' again.
       const others = await tx.investmentContract.count({ where: { poolId: c.poolId, status: { in: ["ACTIVE", "EXITING"] } } });
       if (!others && c.poolId) await tx.investmentPool.update({ where: { id: c.poolId }, data: { openKey: null, closedDay: now.books.today } });

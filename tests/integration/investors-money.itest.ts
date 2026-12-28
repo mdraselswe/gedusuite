@@ -61,7 +61,7 @@ describe("investors and their money", () => {
   });
 
   it("keeps personal details out of sight in the database and the history", async () => {
-    const r = await act.saveInvestor(S, null, fd({ name: "আব্দুর রহমান", phone: "01700000000", nationalId: "1990123456789", address: "মিরপুর ১০", fatherName: "করিম" }));
+    const r = await act.saveInvestor(S, null, fd({ name: "আব্দুর রহমান", phone: "01700000000", nationalId: "1990123456789", address: "মিরপুর ১০", fatherName: "করিম", statementTo: "01700000000", nomineeName: "ফাতেমা", nomineeRelation: "স্ত্রী" }));
     expect(r).toMatchObject({ ok: true });
     investor = (r as { id: string }).id;
     const raw = JSON.stringify([await prisma.investor.findMany(), await prisma.activityLog.findMany()]);
@@ -87,6 +87,9 @@ describe("investors and their money", () => {
   });
 
   it("takes no money before the signatures, and no change to the terms after", async () => {
+    expect(await act.receiveMoney(S, contract, money(1000))).toMatchObject({ ok: false });
+    expect(await act.signContract(S, contract, signing())).toMatchObject({ ok: false });
+    expect(await act.makeReady(S, contract, fd({ address: "ঢাকা", phone: "01711111111", signer: "মালিক", signerRole: "স্বত্বাধিকারী", plannedDay: dhakaToday(), understood: "1" }))).toMatchObject({ ok: true });
     expect(await act.receiveMoney(S, contract, money(1000))).toMatchObject({ ok: false });
     expect(await act.signContract(S, contract, signing())).toMatchObject({ ok: true });
     expect(await act.saveContract(S, contract, fd({ ...terms, ratePercent: 60, investorId: investor }))).toMatchObject({ ok: false });

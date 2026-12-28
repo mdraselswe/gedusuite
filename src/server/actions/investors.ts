@@ -25,7 +25,12 @@ import {
   type TermSettings,
 } from "@/lib/investors/contract-rules";
 import { toPaisa } from "@/lib/investors/paisa";
-import { shareAsSigned } from "@/lib/investors/pool-now";
+import { missingFields, signedShare } from "@/lib/investors/contract-document";
+import {
+  businessOf, contractDocument, contractPaper, erasePapers, nextPaperNumber, storePaper, termSettings,
+} from "@/lib/investors/documents";
+import { addendumPaper } from "@/lib/investors/papers";
+import { poolTx, problemsNow, readPoolNow } from "@/lib/investors/pool-write";
 
 const text = (max: number) => z.string().trim().max(max).optional().or(z.literal(""));
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "তারিখ দিন");
@@ -158,9 +163,12 @@ export async function erasePersonalDetails(slug: string, id: string): Promise<In
   if (row.contracts.some((c) => c.status !== "CANCELLED" && (!c.closedDay || c.closedDay > cutoff))) {
     return { ok: false, error: "শেষ চুক্তি বন্ধের ৬ বছর পর ব্যক্তিগত তথ্য মোছা যায়" };
   }
-  await prisma.investor.update({
-    where: { id },
-    data: { fatherNameEnc: null, addressEnc: null, nationalIdEnc: null, phone: null, statementTo: null, nomineeName: null, nomineeRelation: null },
+  await prisma.$transaction(async (tx) => {
+    await tx.investor.update({
+      where: { id },
+      data: { fatherNameEnc: null, addressEnc: null, nationalIdEnc: null, phone: null, statementTo: null, nomineeName: null, nomineeRelation: null },
+    });
+    await erasePapers(tx, gate.workspaceId, id);
   });
   await recordActivity(gate.access, {
     action: "UPDATE", entity: "Investor", entityId: id, entityLabel: row.name, summary: "Personal details erased",
@@ -243,6 +251,7 @@ export async function saveContract(slug: string, id: string | null, form: FormDa
         const old = await tx.investmentContract.findFirst({ where: { id, workspaceId }, select: { status: true, investorId: true } });
         if (!old || old.investorId !== investor.id) return null;
         if (old.status !== "DRAFT") return "locked" as const;
+        if ((await heldIn(tx, workspaceId, id)) > d.capital) return "held" as const;
         const row = await tx.investmentContract.update({ where: { id }, data });
         await tx.contractTerms.updateMany({ where: { contractId: id, effectiveDay: null }, data: terms });
         return { row, investor };
@@ -263,6 +272,7 @@ export async function saveContract(slug: string, id: string | null, form: FormDa
     });
     if (saved === null) return { ok: false, error: "Investor বা চুক্তি পাওয়া যায়নি" };
     if (saved === "code") return { ok: false, error: "আগে সেটিংয়ে ব্যবসার কোড দিন" };
+    if (saved === "held") return { ok: false, error: "এর চেয়ে বেশি টাকা আমানত হিসেবে জমা আছে", field: "capital" };
     if (saved === "locked") {
       return { ok: false, error: "সইয়ের জন্য তৈরি বা চালু চুক্তির শর্ত এভাবে বদলানো যায় না" };
     }
@@ -315,19 +325,19 @@ export async function changeTerms(slug: string, contractId: string, form: FormDa
   if (broken) return { ok: false, error: broken.message, field: broken.field };
   const c = await prisma.investmentContract.findFirst({
     where: { id: contractId, workspaceId: gate.workspaceId },
-    include: { terms: { orderBy: { createdAt: "asc" } }, settlements: { orderBy: { cycle: "desc" }, take: 1 } },
+    include: { terms: { orderBy: { createdAt: "asc" } }, settlements: { orderBy: { cycle: "desc" }, take: 1 }, investor: { select: { name: true } } },
   });
   if (!c || c.status !== "ACTIVE") return { ok: false, error: "শুধু চালু চুক্তির শর্ত বদলানো যায়" };
   const { nextCycle } = await import("@/lib/investors/settlement");
   const effectiveDay = nextCycle(c, c.terms, c.settlements[0]?.asOfDay ?? null)?.day ?? null;
   if (!effectiveDay) return { ok: false, error: "এই চুক্তির আর কোনো চক্র বাকি নেই" };
-  await prisma.contractTerms.create({
-    data: {
-      ...next,
-      // Fixed for the life of the contract (৩.১৫).
-      shareToleranceBps: c.terms[0].shareToleranceBps,
-      workspaceId: gate.workspaceId, contractId, effectiveDay, consent,
-    },
+  // Fixed for the life of the contract (৩.১৫).
+  const terms = { ...next, shareToleranceBps: c.terms[0].shareToleranceBps };
+  await prisma.$transaction(async (tx) => {
+    await tx.contractTerms.create({ data: { ...terms, workspaceId: gate.workspaceId, contractId, effectiveDay, consent } });
+    const number = await nextPaperNumber(tx, contractId, c.number, "ADDENDUM", "A");
+    const head = { number, day: dhakaToday(), business: await businessOf(tx, gate.workspaceId), investor: c.investor.name, contractNumber: c.number };
+    await storePaper(tx, gate.workspaceId, contractId, addendumPaper(head, { from: termSettings(c.terms.at(-1)!), to: terms, effectiveDay }));
   });
   await recordActivity(gate.access, {
     action: "UPDATE", entity: "InvestmentContract", entityId: contractId, entityLabel: c.number,
@@ -337,11 +347,92 @@ export async function changeTerms(slug: string, contractId: string, form: FormDa
   return { ok: true };
 }
 
+// ── The paper ───────────────────────────────────────────────────────
+
+const ReadySchema = z.object({
+  address: z.string().trim().min(3, "ব্যবসার ঠিকানা দিন").max(300),
+  phone: z.string().trim().min(5, "ব্যবসার ফোন দিন").max(40),
+  signer: z.string().trim().min(2, "কে সই করবেন লিখুন").max(120),
+  signerRole: z.string().trim().min(2, "তাঁর পদবি লিখুন").max(80),
+  plannedDay: day,
+  understood: z.string().optional(),
+});
+
+/**
+ * Lock the contract's text for signing. From here the words can't change: a
+ * change means going back to a draft, and a new version with new signatures.
+ */
+export async function makeReady(slug: string, id: string, form: FormData): Promise<InvestorResult> {
+  const gate = await investorGate(slug, "full");
+  if (!gate.ok) return gate;
+  const { workspaceId } = gate;
+  const parsed = ReadySchema.safeParse(get(form));
+  if (!parsed.success) return failed(parsed.error);
+  const { plannedDay, understood, ...by } = parsed.data;
+  if (plannedDay < dhakaToday()) return { ok: false, error: "আজ বা সামনের তারিখ দিন", field: "plannedDay" };
+  try {
+    const first = (await prisma.contractDocument.count({ where: { workspaceId, kind: "CONTRACT" } })) === 0;
+    if (first && understood !== "1") {
+      return { ok: false, error: "চুক্তিপত্রের নমুনা নিয়ে সতর্কতাটা পড়ে টিক দিন", field: "understood" };
+    }
+    const now = await readPoolNow(workspaceId);
+    const paper = await contractPaper(now, id, { business: { ...(await businessOf(prisma, workspaceId)), ...by }, plannedDay });
+    if (!paper) return { ok: false, error: "চুক্তি পাওয়া যায়নি" };
+    const missing = missingFields(paper);
+    if (missing.length) return { ok: false, error: `এই ঘরগুলো বাকি: ${missing.join(", ")}` };
+    const problems = await problemsNow(now, null);
+    if (problems.length) return { ok: false, error: problems.map((p) => p.message).join("\n") };
+    const broken = validateContract({
+      kind: paper.kind, capital: paper.capital, totalCapital: paper.capital + paper.owners + paper.others,
+      profitShareOfOwnBps: paper.rate.of === "OWN" ? paper.rate.bps : null, profitShareOfTotalBps: paper.rate.of === "TOTAL" ? paper.rate.bps : null,
+      investorWorks: paper.investorWorks, startDay: plannedDay, endDay: addDays(plannedDay, paper.termDays), terms: paper.terms,
+    })[0];
+    if (broken) return { ok: false, error: broken.message };
+    const doc = contractDocument(paper);
+    const row = await poolTx(now, async (tx) => {
+      const c = await tx.investmentContract.findFirst({ where: { id, workspaceId } });
+      if (!c || c.status !== "DRAFT") return null;
+      await tx.contractDocument.updateMany({ where: { contractId: id, kind: "CONTRACT" }, data: { status: "REPLACED" } });
+      await storePaper(tx, workspaceId, id, doc);
+      return tx.investmentContract.update({ where: { id }, data: { status: "READY", signedShareBps: signedShare(paper) } });
+    });
+    if (!row) return { ok: false, error: "শুধু খসড়া চুক্তি তৈরি করা যায়" };
+    await recordActivity(gate.access, {
+      action: "UPDATE", entity: "InvestmentContract", entityId: id, entityLabel: row.number,
+      summary: `${row.number} version ${doc.version} ready to sign${first ? "; the note that a lawyer and a scholar have not seen the template was acknowledged" : ""}`,
+    });
+    refresh(slug);
+    return { ok: true };
+  } catch (e) {
+    return refused(e);
+  }
+}
+
+/** Back to a draft, to change the text or because the share has moved too far. */
+export async function reopenContract(slug: string, id: string): Promise<InvestorResult> {
+  const gate = await investorGate(slug, "full");
+  if (!gate.ok) return gate;
+  const row = await prisma.$transaction(async (tx) => {
+    const n = await tx.investmentContract.updateMany({
+      where: { id, workspaceId: gate.workspaceId, status: { in: ["READY", "SIGNED"] } }, data: { status: "DRAFT", signedShareBps: null },
+    });
+    if (!n.count) return null;
+    await tx.contractDocument.updateMany({ where: { contractId: id, kind: "CONTRACT" }, data: { status: "REPLACED" } });
+    return tx.investmentContract.findUniqueOrThrow({ where: { id } });
+  });
+  if (!row) return { ok: false, error: "এই চুক্তি আবার খসড়া করা যায় না" };
+  await recordActivity(gate.access, {
+    action: "UPDATE", entity: "InvestmentContract", entityId: id, entityLabel: row.number, summary: `${row.number} back to draft; it needs new signatures`,
+  });
+  refresh(slug);
+  return { ok: true };
+}
+
 const SignSchema = z.object({
   signedDay: day,
   signedPlace: z.string().trim().min(1, "কোথায় সই হলো লিখুন").max(120),
   witnesses: z.string().trim().min(1, "সাক্ষীদের নাম লিখুন").max(300),
-  scanUrl: z.string().trim().url("লিংকটি ঠিক নয়").max(500).optional().or(z.literal("")),
+  scanUrl: z.string().trim().url("লিংকটি ঠিক নয়").regex(/^https?:/i, "লিংকটি ঠিক নয়").max(500).optional().or(z.literal("")),
 });
 
 /** Both sides have signed the paper: who, where and when, copied in. */
@@ -353,26 +444,17 @@ export async function signContract(slug: string, id: string, form: FormData): Pr
   if (!parsed.success) return failed(parsed.error);
   const d = parsed.data;
   if (d.signedDay > dhakaToday()) return { ok: false, error: "সামনের তারিখ দেওয়া যায় না", field: "signedDay" };
-  // Their share of the business as signed: what the ratio on the day their
-  // money goes to work is held against (৩.১৬).
-  const signedShareBps = await shareAsSigned(workspaceId, id);
   try {
     const row = await runSerializable(async (tx) => {
-      const c = await tx.investmentContract.findFirst({ where: { id, workspaceId } });
-      if (!c || (c.status !== "DRAFT" && c.status !== "READY")) return null;
-      await tx.contractDocument.upsert({
-        where: { workspaceId_number_version: { workspaceId, number: c.number, version: 1 } },
-        create: {
-          workspaceId, contractId: id, kind: "CONTRACT", number: c.number, bodyEnc: encrypt("{}"), status: "SIGNED",
-          signedDay: d.signedDay, signedPlace: d.signedPlace, witnesses: d.witnesses, scanUrl: d.scanUrl || null,
-        },
-        update: { status: "SIGNED", signedDay: d.signedDay, signedPlace: d.signedPlace, witnesses: d.witnesses, scanUrl: d.scanUrl || null },
-      });
-      return tx.investmentContract.update({
-        where: { id }, data: { status: "SIGNED", signedShareBps: c.signedShareBps ?? signedShareBps },
-      });
+      const c = await tx.investmentContract.findFirst({ where: { id, workspaceId, status: "READY" } });
+      const paper = c && (await tx.contractDocument.findFirst({ where: { contractId: id, kind: "CONTRACT", status: "READY" } }));
+      if (!paper) return null;
+      if (d.signedDay < dhakaDayKey(paper.lockedAt)) return "early" as const;
+      await tx.contractDocument.update({ where: { id: paper.id }, data: { status: "SIGNED", ...d, scanUrl: d.scanUrl || null } });
+      return tx.investmentContract.update({ where: { id }, data: { status: "SIGNED" } });
     });
-    if (!row) return { ok: false, error: "এই চুক্তি সইয়ের অবস্থায় নেই" };
+    if (row === "early") return { ok: false, error: "চুক্তিপত্র তৈরির আগের তারিখে সই হতে পারে না", field: "signedDay" };
+    if (!row) return { ok: false, error: "আগে চুক্তিপত্র সইয়ের জন্য তৈরি করুন" };
     await recordActivity(gate.access, {
       action: "UPDATE", entity: "InvestmentContract", entityId: id, entityLabel: row.number, summary: `${row.number} signed on ${d.signedDay}`,
     });
@@ -381,6 +463,24 @@ export async function signContract(slug: string, id: string, form: FormData): Pr
   } catch (e) {
     return refused(e);
   }
+}
+
+/** The signatures on an addendum, or on any other paper that followed the contract. */
+export async function signPaper(slug: string, documentId: string, form: FormData): Promise<InvestorResult> {
+  const gate = await investorGate(slug, "full");
+  if (!gate.ok) return gate;
+  const parsed = SignSchema.safeParse(get(form));
+  if (!parsed.success) return failed(parsed.error);
+  const d = parsed.data;
+  if (d.signedDay > dhakaToday()) return { ok: false, error: "সামনের তারিখ দেওয়া যায় না", field: "signedDay" };
+  const n = await prisma.contractDocument.updateMany({
+    where: { id: documentId, workspaceId: gate.workspaceId, status: "READY", kind: { in: ["ADDENDUM", "RECEIPT", "EXIT"] } },
+    data: { status: "SIGNED", ...d, scanUrl: d.scanUrl || null },
+  });
+  if (!n.count) return { ok: false, error: "এই কাগজে সই লেখার কিছু নেই" };
+  await recordActivity(gate.access, { action: "UPDATE", entity: "ContractDocument", entityId: documentId, summary: `Paper signed on ${d.signedDay}` });
+  refresh(slug);
+  return { ok: true };
 }
 
 // ── Money that isn't working yet ────────────────────────────────────

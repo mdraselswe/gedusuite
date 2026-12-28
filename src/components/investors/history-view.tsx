@@ -7,15 +7,8 @@ import { Input } from "@/components/ui/input";
 import { DataTable, type Column } from "@/components/ui/data-table";
 import { Money } from "@/components/ui/money";
 import { toneForBalance } from "@/lib/money";
-import { HISTORY_EVENTS, sliceHistory, type HistoryEvent, type HistoryRow } from "@/lib/investors/history";
+import { FILTER_LABEL, HISTORY_EVENTS, HISTORY_FILTERS, sliceHistory, type HistoryRow } from "@/lib/investors/history";
 import { bn } from "@/lib/investors/contract-kinds";
-
-const ONLY: Record<string, HistoryEvent[]> = {
-  all: [],
-  profit: ["PROFIT", "REFILL"],
-  loss: ["LOSS"],
-  money: ["CAPITAL_IN", "PROFIT_PAID", "PROFIT_ADVANCE", "CAPITAL_RETURN", "EXIT_PAID", "HELD_IN", "HELD_RETURNED", "PROFIT_REINVESTED"],
-};
 
 /** Everything that happened, filtered. What is owed before and after stays true. */
 export function HistoryView({ slug, investorId, rows, contracts }: {
@@ -26,7 +19,7 @@ export function HistoryView({ slug, investorId, rows, contracts }: {
   const [contract, setContract] = useState("");
   const [only, setOnly] = useState("all");
   const cut = useMemo(
-    () => sliceHistory(rows, { from: from || undefined, to: to || undefined, contractIds: contract ? [contract] : [], events: ONLY[only] }),
+    () => sliceHistory(rows, { from: from || undefined, to: to || undefined, contractIds: contract ? [contract] : [], events: HISTORY_FILTERS[only] }),
     [rows, from, to, contract, only],
   );
   const number = new Map(contracts.map((c) => [c.id, c.number]));
@@ -65,10 +58,7 @@ export function HistoryView({ slug, investorId, rows, contracts }: {
           {contracts.map((c) => <option key={c.id} value={c.id}>{c.number}</option>)}
         </select>
         <select aria-label="ঘটনা" className={pick} value={only} onChange={(e) => setOnly(e.target.value)}>
-          <option value="all">সব ঘটনা</option>
-          <option value="profit">শুধু লাভ</option>
-          <option value="loss">শুধু লস</option>
-          <option value="money">শুধু টাকা দেওয়া-নেওয়া</option>
+          {Object.entries(FILTER_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
         </select>
         <span className="ml-auto flex gap-3 text-sm">
           <Link className="underline" href={`/${slug}/investors/${investorId}/history?${query}`}>PDF</Link>

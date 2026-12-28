@@ -16,6 +16,7 @@ import { ContractCard } from "@/components/investors/contract-card";
 import { ContractSteps } from "@/components/investors/contract-steps";
 import { HistoryView } from "@/components/investors/history-view";
 import { contractRow, investorsOverview } from "@/lib/investors/load";
+import type { DocumentKind } from "@/lib/investors/document";
 import { summarise } from "@/lib/investors/history";
 import { termsOn } from "@/lib/investors/settlement";
 import { contractForCycle, readPoolNow } from "@/lib/investors/pool-write";
@@ -31,7 +32,7 @@ export default async function InvestorPage({ params }: { params: Promise<{ works
   const investor = await prisma.investor.findFirst({
     where: { id, workspaceId: access.workspaceId, workspace: { investorsEnabled: true } },
     include: {
-      contracts: { orderBy: { createdAt: "desc" }, include: { terms: { orderBy: { createdAt: "asc" } }, txns: true } },
+      contracts: { orderBy: { createdAt: "desc" }, include: { terms: { orderBy: { createdAt: "asc" } }, txns: true, documents: { orderBy: { createdAt: "desc" }, select: { id: true, kind: true, number: true, version: true, status: true, signedDay: true } } } },
     },
   });
   if (!investor) notFound();
@@ -63,6 +64,7 @@ export default async function InvestorPage({ params }: { params: Promise<{ works
     return {
       ...row,
       held: heldNow,
+      papers: c.documents.map((d) => ({ ...d, kind: d.kind as DocumentKind, personal: d.kind === "CONTRACT" })),
       left: round2(row.capital - total("HELD_IN") + total("HELD_RETURNED")),
       editable: {
         id: c.id, kind: c.kind, capital: row.capital, ratePercent: row.rate.bps / 100, termDays: c.termDays,

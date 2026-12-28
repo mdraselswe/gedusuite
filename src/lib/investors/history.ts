@@ -63,6 +63,15 @@ export const HISTORY_EVENTS = {
 } as const;
 export type HistoryEvent = keyof typeof HISTORY_EVENTS;
 
+/** What the "only show" box offers, on the screen and on paper. */
+export const HISTORY_FILTERS: Record<string, HistoryEvent[]> = {
+  all: [],
+  profit: ["PROFIT", "REFILL"],
+  loss: ["LOSS"],
+  money: ["CAPITAL_IN", "PROFIT_PAID", "PROFIT_ADVANCE", "CAPITAL_RETURN", "EXIT_PAID", "HELD_IN", "HELD_RETURNED", "PROFIT_REINVESTED"],
+};
+export const FILTER_LABEL: Record<string, string> = { all: "সব ঘটনা", profit: "শুধু লাভ", loss: "শুধু লস", money: "শুধু টাকা দেওয়া-নেওয়া" };
+
 export type HistoryRow = {
   key: string;
   day: string;

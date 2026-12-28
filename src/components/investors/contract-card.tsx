@@ -1,11 +1,14 @@
 "use client";
 
 import { useState } from "react";
-import { cancelContract, receiveMoney, returnHeldMoney, signContract } from "@/server/actions/investors";
+import Link from "next/link";
+import { cancelContract, receiveMoney, reopenContract, returnHeldMoney, signContract } from "@/server/actions/investors";
 import { ActionForm, Fold, KindBadges, NumberBox, TextBox } from "@/components/investors/bits";
 import { ContractForm, type EditableContract } from "@/components/investors/contract-form";
+import { PaperList, SignBoxes, type PaperRow } from "@/components/investors/paper-steps";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { buttonVariants } from "@/components/ui/button";
 import { Money } from "@/components/ui/money";
 import { toDhakaInputValue } from "@/lib/dhaka-time";
 import { CONTRACT_STATUS_LABEL, PAYOUT_MODE_LABEL, badgesFor, bn } from "@/lib/investors/contract-kinds";
@@ -16,6 +19,7 @@ export type ContractCardData = ContractRow & {
   /** Promised and not yet received. */
   left: number;
   editable: EditableContract;
+  papers: PaperRow[];
 };
 
 export function MoneyBoxes({ max, label = "কত টাকা", defaultAmount }: { max?: number; label?: string; defaultAmount?: number }) {
@@ -61,6 +65,7 @@ export function ContractCard({ slug, investorId, c, canManage, today, ownersCapi
           ))}
         </dl>
         {children}
+        <PaperList slug={slug} investorId={investorId} papers={c.papers} today={today} canManage={canManage} />
         {canManage && <Steps {...{ slug, investorId, c, today, ownersCapital, others }} />}
       </CardContent>
     </Card>
@@ -74,19 +79,19 @@ function Steps({ slug, investorId, c, today, ownersCapital, others }: {
   return (
     <div className="space-y-2">
       {status === "DRAFT" && (
+        <Link href={`/${slug}/investors/${investorId}/contract/${c.id}`} className={buttonVariants({ size: "sm" })}>
+          চুক্তিপত্র দেখুন ও সইয়ের জন্য তৈরি করুন
+        </Link>
+      )}
+      {status === "DRAFT" && (
         <Fold title="খসড়া বদলান">
           <ContractForm slug={slug} investorId={investorId} today={today} ownersCapital={ownersCapital} others={others} contract={c.editable} />
         </Fold>
       )}
-      {(status === "DRAFT" || status === "READY") && (
-        <Fold title="সই হয়েছে">
+      {status === "READY" && (
+        <Fold title="সই হয়েছে" open>
           <ActionForm action={(f) => signContract(slug, c.id, f)} submit="সইয়ের তথ্য সেভ করুন">
-            <div className="grid gap-3 sm:grid-cols-2">
-              <TextBox name="signedDay" label="সইয়ের তারিখ" type="date" defaultValue={today} max={today} required />
-              <TextBox name="signedPlace" label="কোথায়" required />
-              <TextBox name="witnesses" label="দুই সাক্ষীর নাম" required />
-              <TextBox name="scanUrl" label="স্ক্যান কপির লিংক (থাকলে)" />
-            </div>
+            <SignBoxes today={today} />
           </ActionForm>
         </Fold>
       )}
@@ -106,6 +111,12 @@ function Steps({ slug, investorId, c, today, ownersCapital, others }: {
             <MoneyBoxes max={c.held} defaultAmount={c.held} />
           </ActionForm>
         </Fold>
+      )}
+      {(status === "READY" || status === "SIGNED") && (
+        <ActionForm
+          action={() => reopenContract(slug, c.id)} submit="আবার খসড়া করুন" variant="outline"
+          confirm="এখনকার চুক্তিপত্র আর কার্যকর থাকবে না। নতুন সংস্করণে আবার সই লাগবে।"
+        />
       )}
       {["DRAFT", "READY", "SIGNED"].includes(status) && (
         <ActionForm action={() => cancelContract(slug, c.id)} submit="চুক্তি বাতিল" variant="outline" confirm={`${c.number} বাতিল হবে, আর চালু করা যাবে না।`} />
