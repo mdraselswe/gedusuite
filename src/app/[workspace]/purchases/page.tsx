@@ -192,6 +192,7 @@ export default async function PurchasesPage({
       : null,
     paidFromTreasury: pu.paidFromTreasury,
     onCredit: pu.onCredit,
+    onDebt: !!pu.debtId,
     unitCost: Number(pu.unitCost),
     salePrice: pu.salePrice != null ? Number(pu.salePrice) : null,
     quantity: pu.quantity,

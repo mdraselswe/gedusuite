@@ -36,14 +36,14 @@ export const CONTRACT_KIND_INFO: Record<
     hint: "বাকিতে মাল, নির্দিষ্ট দেনা",
     solid: "bg-orange-600 text-white",
     line: "border-orange-600/60 text-orange-700 dark:text-orange-400",
-    ready: false,
+    ready: true,
   },
   QARD: {
     label: "কর্জে হাসানা",
     hint: "সুদমুক্ত ধার, যত নেওয়া তত ফেরত",
     solid: "bg-slate-600 text-white",
     line: "border-slate-500/60 text-slate-700 dark:text-slate-300",
-    ready: false,
+    ready: true,
   },
   SHARE: {
     label: "শেয়ারহোল্ডার",

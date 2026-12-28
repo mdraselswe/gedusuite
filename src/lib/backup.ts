@@ -260,6 +260,7 @@ export async function restoreSnapshot(
   const validPayoutIds = new Set(courierPayouts.map((p) => p.id as string));
   const investorTxnIds = validIds(t, "investorTxns");
   const shareEventIds = validIds(t, "shareEvents");
+  const debtTxnIds = validIds(t, "debtTxns");
   const treasuryEntries = force(rows("treasuryEntries")).map(
     (e) =>
       ({
@@ -273,6 +274,7 @@ export async function restoreSnapshot(
         courierPayoutId: validPayoutIds.has(e.courierPayoutId as string) ? e.courierPayoutId : null,
         investorTxnId: investorTxnIds.has(e.investorTxnId as string) ? e.investorTxnId : null,
         shareEventId: shareEventIds.has(e.shareEventId as string) ? e.shareEventId : null,
+        debtTxnId: debtTxnIds.has(e.debtTxnId as string) ? e.debtTxnId : null,
       }) as Row,
   );
   const orders = force(rows("orders")).map(
@@ -352,7 +354,11 @@ export async function restoreSnapshot(
       await insert("productCategories", tx.productCategory, productCategories);
       await insert("productVariants", tx.productVariant, productVariants);
       await insert("customers", tx.customer, customers);
-      await insert("purchases", tx.purchase, purchases);
+      // Goods bought on time point at the debt, and the debt at who lent.
+      const known = { userIds, partnerIds: validPartnerIds };
+      await insertInvestorTables(tx, workspaceId, t, known, insert, "FIRST");
+      const debtIds = validIds(t, "debts");
+      await insert("purchases", tx.purchase, purchases.map((x) => ({ ...x, debtId: debtIds.has(x.debtId as string) ? x.debtId : null })));
       await insert("partners", tx.partner, partners);
       await insert("profitDistributions", tx.profitDistribution, profitDistributions);
       // Before orders: an order carries the courier and zone that priced it.
@@ -371,7 +377,7 @@ export async function restoreSnapshot(
       await insert("partnerTxns", tx.partnerTxn, partnerTxns);
       await insert("orders", tx.order, orders);
       // Before the treasury: the entry for investor money points at its row.
-      await insertInvestorTables(tx, workspaceId, t, { userIds, partnerIds: validPartnerIds }, insert);
+      await insertInvestorTables(tx, workspaceId, t, known, insert, "REST");
       // After orders: an order's deposit points at the order it banked.
       await insert("treasuryEntries", tx.treasuryEntry, treasuryEntries);
       await insert("orderItems", tx.orderItem, orderItems);

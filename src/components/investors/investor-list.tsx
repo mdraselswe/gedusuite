@@ -51,6 +51,9 @@ export function InvestorList({ slug, rows, canManage }: { slug: string; rows: Ro
     { key: "working", header: "খাটছে", align: "right", sortValue: (r) => r.working, cell: (r) => <Money value={r.working} /> },
     { key: "net", header: "মোট লাভ-লস", align: "right", sortValue: (r) => r.net, cell: (r) => <Money value={r.net} tone={toneForBalance(r.net)} /> },
     { key: "owed", header: "এখন পাওনা", align: "right", sortValue: (r) => r.owed, cell: (r) => <Money value={r.owed} /> },
+    ...(rows.some((r) => r.debt > 0)
+      ? [{ key: "debt", header: "দেনা বাকি", align: "right", sortValue: (r) => r.debt, cell: (r) => <Money value={r.debt} /> } satisfies Column<Row>]
+      : []),
   ];
 
   return (
@@ -94,6 +97,7 @@ export function InvestorList({ slug, rows, canManage }: { slug: string; rows: Ro
 
 const PARTS: { key: Switch; label: string; hint: string }[] = [
   { key: "investorsEnabled", label: "Investor", hint: "মুদারাবা পুল, চুক্তিপত্র, হিসাবের চক্র" },
+  { key: "debtsEnabled", label: "দেনা", hint: "মুরাবাহায় বাকিতে মাল, আর সুদমুক্ত ধার" },
   { key: "sharesEnabled", label: "কোম্পানির share", hint: "মালিকানা পূর্ণসংখ্যার share-এ, নতুন মালিক, বেচাকেনা" },
 ];
 

@@ -37,6 +37,7 @@ export const PROFIT_LINE_LABEL: Record<string, string> = {
   stockLoss: "নষ্ট, হারানো বা উপহারের মাল",
   handWrittenExpense: "ট্রেজারিতে হাতে লেখা খরচ",
   otherIncome: "অন্য আয়",
+  debtWaived: "অর্থদাতা দেনায় যে ছাড় দিয়েছেন",
   ownerCostsAddedBack: "মালিকের নিজের খরচ, পুলে ফেরত",
   relatedPartyAddedBack: "আত্মীয়ের কাছে বাড়তি দাম, পুলে ফেরত",
   ownerSalary: "মালিকের বেতন",

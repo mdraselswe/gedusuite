@@ -374,6 +374,7 @@ export async function spendingForRange(
         // Paying an investor is not something the shop spent money on.
         investorTxnId: null,
         shareEventId: null,
+        debtTxnId: null,
       },
       orderBy: { date: "asc" },
     }),

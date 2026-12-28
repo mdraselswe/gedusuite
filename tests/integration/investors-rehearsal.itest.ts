@@ -96,9 +96,12 @@ describe("a year's rehearsal", () => {
   it("shows exactly what it showed when this was recorded", async () => {
     const people = await investorsOverview(shop.ws);
     const settlements = await prisma.investmentSettlement.findMany({ orderBy: [{ asOfDay: "asc" }], include: { contract: { select: { number: true } } } });
+    // Debts came later: with none of them this is nothing, and the recording never had it.
+    const { waived, ...owners } = await ownersDistributable(shop.ws);
+    expect(waived).toBe(0);
     const text = JSON.stringify({
       figures: await computeFigures(shop.ws, { from: "2027-04-01", to: "2027-09-30" }),
-      owners: await ownersDistributable(shop.ws),
+      owners,
       people: people.map((p) => ({
         name: p.name, badges: p.badges.map((x) => x.text), owed: p.owed, net: p.net, working: p.working,
         history: p.history.map((h) => [h.day, h.event, h.amount, h.owed]),

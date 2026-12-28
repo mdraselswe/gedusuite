@@ -136,10 +136,10 @@ export async function deleteInvestor(slug: string, id: string): Promise<Investor
   if (!gate.ok) return gate;
   const row = await prisma.investor.findFirst({
     where: { id, workspaceId: gate.workspaceId },
-    select: { name: true, _count: { select: { contracts: true, txns: true } } },
+    select: { name: true, _count: { select: { contracts: true, txns: true, debts: true } } },
   });
   if (!row) return { ok: false, error: "Investor পাওয়া যায়নি" };
-  if (row._count.contracts || row._count.txns) {
+  if (row._count.contracts || row._count.txns || row._count.debts) {
     return { ok: false, error: "যাঁর নামে চুক্তি বা লেনদেন আছে, তাঁকে মোছা যায় না" };
   }
   await prisma.investor.delete({ where: { id } });
@@ -156,11 +156,11 @@ export async function erasePersonalDetails(slug: string, id: string): Promise<In
   if (!gate.ok) return gate;
   const row = await prisma.investor.findFirst({
     where: { id, workspaceId: gate.workspaceId },
-    include: { contracts: { select: { status: true, closedDay: true } } },
+    include: { contracts: { select: { status: true, closedDay: true } }, debts: { select: { status: true, closedDay: true } } },
   });
   if (!row) return { ok: false, error: "Investor পাওয়া যায়নি" };
   const cutoff = addDays(dhakaToday(), -6 * 365);
-  if (row.contracts.some((c) => c.status !== "CANCELLED" && (!c.closedDay || c.closedDay > cutoff))) {
+  if ([...row.contracts, ...row.debts].some((c) => c.status !== "CANCELLED" && (!c.closedDay || c.closedDay > cutoff))) {
     return { ok: false, error: "শেষ চুক্তি বন্ধের ৬ বছর পর ব্যক্তিগত তথ্য মোছা যায়" };
   }
   await prisma.$transaction(async (tx) => {

@@ -4,17 +4,18 @@ import type { SwitchState } from "./switches";
 
 /** What each switch has live behind it, read from the database. */
 export async function switchState(workspaceId: string): Promise<SwitchState> {
-  const [ws, contracts, pools, held, shares] = await Promise.all([
-    prisma.workspace.findUniqueOrThrow({ where: { id: workspaceId }, select: { investorsEnabled: true, sharesEnabled: true } }),
+  const [ws, contracts, pools, held, shares, debts] = await Promise.all([
+    prisma.workspace.findUniqueOrThrow({ where: { id: workspaceId }, select: { investorsEnabled: true, sharesEnabled: true, debtsEnabled: true } }),
     prisma.investmentContract.count({
       where: { workspaceId, status: { in: ["SIGNED", "ACTIVE", "EXITING"] } },
     }),
     prisma.investmentPool.count({ where: { openKey: workspaceId } }),
     prisma.$transaction((tx) => heldIn(tx, workspaceId)),
     prisma.shareEvent.count({ where: { workspaceId, status: "CONFIRMED" } }),
+    prisma.debt.count({ where: { workspaceId, status: { in: ["SIGNED", "OPEN"] } } }),
   ]);
   return {
-    on: { investorsEnabled: ws.investorsEnabled, sharesEnabled: ws.sharesEnabled, debtsEnabled: false, batchEnabled: false },
-    live: { investorsEnabled: contracts + pools + (held > 0 ? 1 : 0), sharesEnabled: shares, debtsEnabled: 0, batchEnabled: 0 },
+    on: { investorsEnabled: ws.investorsEnabled, sharesEnabled: ws.sharesEnabled, debtsEnabled: ws.debtsEnabled, batchEnabled: false },
+    live: { investorsEnabled: contracts + pools + (held > 0 ? 1 : 0), sharesEnabled: shares, debtsEnabled: debts, batchEnabled: 0 },
   };
 }

@@ -59,7 +59,7 @@ export async function readBooks(workspaceId: string, pool: InvestmentPool | null
   const since = pool ? { gt: pool.createdAt } : undefined;
   const [
     orderRows, dates, tagRows, hand, treasury, unbanked, stock, supplierDue, lifetime,
-    purchases, outside, investorTxns, exits, payouts,
+    purchases, outside, investorTxns, exits, payouts, waived,
   ] = await Promise.all([
     prisma.order.findMany({
       where: { workspaceId },
@@ -73,7 +73,7 @@ export async function readBooks(workspaceId: string, pool: InvestmentPool | null
     prisma.treasuryEntry.findMany({
       where: {
         workspaceId, partnerTxnId: null, orderId: null, purchaseId: null, internalPurchaseId: null,
-        distributionId: null, boostSpendId: null, courierPayoutId: null, investorTxnId: null, shareEventId: null,
+        distributionId: null, boostSpendId: null, courierPayoutId: null, investorTxnId: null, shareEventId: null, debtTxnId: null,
       },
       select: { id: true, type: true, amount: true, source: true, date: true, createdAt: true },
     }),
@@ -96,6 +96,7 @@ export async function readBooks(workspaceId: string, pool: InvestmentPool | null
       where: { workspaceId, courierPayoutId: { not: null } },
       select: { type: true, amount: true },
     }),
+    prisma.debtTxn.findMany({ where: { workspaceId, type: "WAIVED" }, select: { day: true, amount: true } }),
   ]);
 
   // Partner-funded spending and hand-written expenses since the pool opened are
@@ -169,7 +170,7 @@ export async function readBooks(workspaceId: string, pool: InvestmentPool | null
     stockLosses: stockLosses.map((a) => ({
       id: a.id, date: a.date, amount: round2(Math.abs(Math.min(0, a.delta)) * (unitCosts.get(a.productVariantId) ?? 0)),
     })), purchases, internals, boosts, investorTxns, exits, events,
-    treasury, unbanked, stock, supplierDue, lifetime,
+    treasury, unbanked, stock, supplierDue, lifetime, waived,
     hand: hand.map((e): HandEntry => ({
       id: e.id, day: dhakaDayKey(e.date), type: e.type, amount: Number(e.amount), source: e.source, sincePool: afterPool(e),
     })),
@@ -410,6 +411,7 @@ async function profitBetween(b: Books, from: string | null, to: string, asOf: st
     expenses: await operatingExpenses(b.workspaceId, range),
     tagged: taggedLines(b, from, to),
     batchInvestors,
+    waived: round2(b.waived.filter((w) => (!from || w.day >= from) && w.day <= to).reduce((s, w) => s + Number(w.amount), 0)),
   });
 }
 

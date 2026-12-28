@@ -180,6 +180,8 @@ export type PoolProfitInput = {
   tagged: readonly TaggedLine[];
   /** Profit that belongs to investors of a single batch, taken off first. */
   batchInvestors?: bigint;
+  /** Debt a lender chose to let go of. */
+  waived?: number;
 };
 
 export type PoolProfit = {
@@ -235,6 +237,7 @@ export function poolProfit(input: PoolProfitInput): PoolProfit {
     { key: "stockLoss", amount: -toPaisa(input.expenses.stockLoss) },
     { key: "handWrittenExpense", amount: ofKind("EXPENSE") },
     { key: "otherIncome", amount: ofKind("OTHER_INCOME") },
+    { key: "debtWaived", amount: toPaisa(input.waived ?? 0) },
     { key: "ownerCostsAddedBack", amount: ofKind("OWNER_COST") },
     { key: "relatedPartyAddedBack", amount: ofKind("RELATED_PARTY") },
     {

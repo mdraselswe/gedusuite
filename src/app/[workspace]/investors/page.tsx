@@ -32,6 +32,11 @@ export default async function InvestorsPage({ params }: { params: Promise<{ work
               <Link href={`/${slug}/investors/pool`} className={buttonVariants({ variant: "outline", size: "sm" })}>
                 পুল ও হিসাব
               </Link>
+              {ws.debtsEnabled && (
+                <Link href={`/${slug}/investors/debts`} className={buttonVariants({ variant: "outline", size: "sm" })}>
+                  দেনা
+                </Link>
+              )}
               {ws.sharesEnabled && (
                 <Link href={`/${slug}/investors/shares`} className={buttonVariants({ variant: "outline", size: "sm" })}>
                   কোম্পানির share
@@ -47,7 +52,7 @@ export default async function InvestorsPage({ params }: { params: Promise<{ work
       {canManage && (
         <InvestorSettings
           slug={slug} code={ws.investorCode} pool={poolSettingsOf(ws.poolSettings)}
-          on={{ investorsEnabled: ws.investorsEnabled, sharesEnabled: ws.sharesEnabled }}
+          on={{ investorsEnabled: ws.investorsEnabled, sharesEnabled: ws.sharesEnabled, debtsEnabled: ws.debtsEnabled }}
         />
       )}
     </div>

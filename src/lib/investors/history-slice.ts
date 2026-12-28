@@ -10,7 +10,8 @@ const isDay = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2
 export async function historySlice(workspaceId: string, investorId: string, q: Query) {
   const [person] = await investorsOverview(workspaceId, investorId);
   if (!person) return null;
-  const contracts = await prisma.investmentContract.findMany({ where: { workspaceId, investorId }, select: { id: true, number: true } });
+  const mine = { where: { workspaceId, investorId }, select: { id: true, number: true } };
+  const contracts = [...(await prisma.investmentContract.findMany(mine)), ...(await prisma.debt.findMany(mine))];
   const contract = contracts.find((c) => c.id === q.contract);
   const only = typeof q.only === "string" && Object.hasOwn(HISTORY_FILTERS, q.only) ? q.only : "all";
   const cut = sliceHistory(person.history, {

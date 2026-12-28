@@ -23,6 +23,9 @@ import { round2 } from "@/lib/money";
 
 export type ActionResult = { ok: true } | ActionFailure;
 
+/** Paid for by instalments: switching its funding would take the money twice. */
+const ON_DEBT = "These goods came in on a debt to a lender, with a signed price — they can't be edited or deleted here";
+
 
 /**
  * Funding touches three ledgers besides this list. Partners is revalidated as
@@ -238,6 +241,7 @@ export async function updatePurchase(
       : Promise.resolve(null),
   ]);
   if (!existing) return { ok: false, error: "Purchase not found" };
+  if (existing.debtId) return { ok: false, error: ON_DEBT };
   if (!variant) return { ok: false, error: "Product variant not found" };
   if (d.supplierId && !supplier) return { ok: false, error: "Supplier not found" };
   if (needsPartner && !partner) return { ok: false, error: "Partner not found" };
@@ -388,6 +392,7 @@ export async function deletePurchase(
     where: { id, workspaceId },
     select: {
       quantity: true,
+      debtId: true,
       productVariantId: true,
       productVariant: {
         select: { attributes: true, product: { select: { name: true } } },
@@ -395,6 +400,7 @@ export async function deletePurchase(
     },
   });
   if (!existing) return { ok: true };
+  if (existing.debtId) return { ok: false, error: ON_DEBT };
 
   const stock = await variantStockMap(workspaceId, [existing.productVariantId]);
   const onHand = stock.get(existing.productVariantId) ?? 0;

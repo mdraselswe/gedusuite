@@ -94,15 +94,15 @@ export async function nextPaperNumber(db: Db, contractId: string, contractNumber
   return `${contractNumber}-${letter}${(await db.contractDocument.count({ where: { contractId, kind } })) + 1}`;
 }
 
-export async function storePaper(db: Db, workspaceId: string, contractId: string, doc: Doc, status = "READY") {
+export async function storePaper(db: Db, workspaceId: string, of: string | { debtId: string }, doc: Doc, status = "READY") {
   return db.contractDocument.create({
-    data: { workspaceId, contractId, kind: doc.kind, number: doc.number, version: doc.version, status, bodyEnc: encrypt(JSON.stringify(doc)) },
+    data: { workspaceId, ...(typeof of === "string" ? { contractId: of } : of), kind: doc.kind, number: doc.number, version: doc.version, status, bodyEnc: encrypt(JSON.stringify(doc)) },
   });
 }
 
 /** Rub personal details out of the papers already locked. The figures stay. */
 export async function erasePapers(db: Db, workspaceId: string, investorId: string) {
-  const rows = await db.contractDocument.findMany({ where: { workspaceId, contract: { investorId } }, select: { id: true, bodyEnc: true } });
+  const rows = await db.contractDocument.findMany({ where: { workspaceId, OR: [{ contract: { investorId } }, { debt: { investorId } }] }, select: { id: true, bodyEnc: true } });
   for (const r of rows) {
     const doc = openPaper(r.bodyEnc);
     if (doc) await db.contractDocument.update({ where: { id: r.id }, data: { bodyEnc: encrypt(JSON.stringify(withoutPersonal(doc))) } });

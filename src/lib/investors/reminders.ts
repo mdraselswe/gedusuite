@@ -2,6 +2,9 @@ import { prisma } from "@/lib/prisma";
 import { dhakaToday } from "@/lib/dhaka-time";
 import { addDays } from "./contract-rules";
 import { bn } from "./contract-kinds";
+import { installmentState } from "./debt";
+import { movesOf } from "./debt-view";
+import { ZERO, toPaisa } from "./paisa";
 import { nextCycle, type TermsRow } from "./settlement";
 
 /**
@@ -31,6 +34,20 @@ export async function refreshInvestorReminders(workspaceId: string, today = dhak
         : `চুক্তি ${c.number}: ${bn(next.day)} তারিখে হিসাবের দিন`,
     }];
   });
+  const due = await prisma.debtInstallment.findMany({
+    where: { workspaceId, dueDay: { lte: addDays(today, 7) }, debt: { status: "OPEN" } },
+    include: { debt: { include: { txns: true, installments: { orderBy: { seq: "asc" } } } } },
+  });
+  for (const x of due) {
+    const plan = installmentState(x.debt.installments.map((i) => ({ dueDay: i.dueDay, amount: toPaisa(i.amount.toString()) })), movesOf(x.debt.txns));
+    if (plan[x.seq - 1].left === ZERO) continue;
+    const late = x.dueDay < today;
+    wanted.push({
+      dedupeKey: `investor-debt:${x.id}:${x.dueDay}:${late ? "late" : "soon"}`,
+      link: `/${ws.slug}/investors/debts`,
+      message: late ? `${x.debt.number}: ${bn(x.dueDay)} তারিখের কিস্তি দেওয়া বাকি` : `${x.debt.number}: ${bn(x.dueDay)} তারিখে কিস্তি`,
+    });
+  }
   await prisma.$transaction([
     ...wanted.map((n) =>
       prisma.notification.upsert({
@@ -40,7 +57,7 @@ export async function refreshInvestorReminders(workspaceId: string, today = dhak
       }),
     ),
     prisma.notification.deleteMany({
-      where: { workspaceId, AND: [{ dedupeKey: { startsWith: "investor-cycle:" } }, { dedupeKey: { notIn: wanted.map((n) => n.dedupeKey) } }] },
+      where: { workspaceId, AND: [{ OR: [{ dedupeKey: { startsWith: "investor-cycle:" } }, { dedupeKey: { startsWith: "investor-debt:" } }] }, { dedupeKey: { notIn: wanted.map((n) => n.dedupeKey) } }] },
     }),
   ]);
 }

@@ -275,6 +275,7 @@ export default async function PartnersPage({
                   · less <Money value={capital.supplierDue} /> owed
                 </>
               )}
+              {capital.loans > 0 && <> · less <Money value={capital.loans} /> borrowed</>}
             </>
           }
         />

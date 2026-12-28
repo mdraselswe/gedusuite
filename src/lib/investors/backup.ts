@@ -21,6 +21,7 @@ type Insert = (
 /** Parents before children: the order to insert in, and to delete in reverse. */
 const ORDER = [
   ["investors", "investor"],
+  ["debts", "debt"],
   ["investmentPools", "investmentPool"],
   ["poolPeriods", "poolPeriod"],
   ["investmentContracts", "investmentContract"],
@@ -28,6 +29,8 @@ const ORDER = [
   ["ownerCapitalEvents", "ownerCapitalEvent"],
   ["poolEntryTags", "poolEntryTag"],
   ["contractTerms", "contractTerms"],
+  ["debtInstallments", "debtInstallment"],
+  ["debtTxns", "debtTxn"],
   ["contractDocuments", "contractDocument"],
   ["badDebtDates", "badDebtDate"],
   ["investorExits", "investorExit"],
@@ -39,6 +42,8 @@ const ORDER = [
   ["shareOffers", "shareOffer"],
   ["ownerPayouts", "ownerPayout"],
 ] as const;
+/** Needed before the purchases that point at them. */
+const FIRST = ["investors", "debts"];
 
 type Reader = { findMany: (a: { where: { workspaceId: string } }) => Promise<Row[]> };
 type Writer = {
@@ -59,6 +64,7 @@ export function validIds(tables: Tables, name: string): Set<string> {
 }
 
 export async function clearInvestorTables(tx: Prisma.TransactionClient, workspaceId: string) {
+  await tx.purchase.updateMany({ where: { workspaceId, debtId: { not: null } }, data: { debtId: null } });
   const client = tx as unknown as Record<string, Writer>;
   for (const [, model] of [...ORDER].reverse()) {
     await client[model].deleteMany({ where: { workspaceId } });
@@ -71,9 +77,11 @@ export async function insertInvestorTables(
   tables: Tables,
   known: { userIds: Set<string>; partnerIds: Set<string> },
   insert: Insert,
+  part: "FIRST" | "REST",
 ) {
   const client = tx as unknown as Record<string, Writer>;
   for (const [name, model] of ORDER) {
+    if (FIRST.includes(name) !== (part === "FIRST")) continue;
     const rows = (tables[name] ?? []).map((r): Row => {
       const row: Row = { ...r, workspaceId };
       if (name === "investors") {

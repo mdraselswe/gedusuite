@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
+import { totalDebt } from "@/lib/investors/debt-view";
 import { prisma } from "@/lib/prisma";
 import { requireAccess } from "@/lib/authz";
 import {
@@ -92,13 +93,15 @@ export async function createDistribution(
     throw e;
   }
   const profit = owners.profit;
-  const [supplierDue, treasury] = await Promise.all([
+  const [toSuppliers, debt, treasury] = await Promise.all([
     // Only the total is needed here. businessCapitalSummary would answer it too,
     // but it values every variant's stock and rebuilds every partner balance on
     // the way — a lot of database for one number on a path someone is waiting on.
     supplierDueTotal(workspaceId),
+    totalDebt(workspaceId),
     treasuryBalance(workspaceId),
   ]);
+  const supplierDue = round2(toSuppliers + debt.beyondSuppliers);
   const left = owners.distributable;
   const beyondProfit = beyondDistributableProfit(left, d.amount);
 
@@ -127,7 +130,7 @@ export async function createDistribution(
   const leftAfter = round2(treasury - d.amount);
   if (supplierDue > 0 && leftAfter < supplierDue) {
     warnings.push(
-      `${supplierDue.toFixed(2)} is owed to suppliers for goods bought on credit. ` +
+      `${supplierDue.toFixed(2)} is owed ${debt.qard > 0 ? "to suppliers and lenders" : "to suppliers for goods bought on credit"}. ` +
         `Taking ${d.amount.toFixed(2)} out leaves ${leftAfter.toFixed(2)} in the treasury, ` +
         `which doesn't cover it.`,
     );

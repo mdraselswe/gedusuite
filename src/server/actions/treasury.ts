@@ -129,6 +129,7 @@ export async function deleteTreasuryEntry(
       courierPayoutId: true,
       investorTxnId: true,
       shareEventId: true,
+      debtTxnId: true,
     },
   });
   if (!entry) return { ok: false, error: "Entry not found" };
@@ -187,6 +188,9 @@ export async function deleteTreasuryEntry(
   // balance that only covers one of them.
   if (entry.shareEventId) {
     return { ok: false, error: "This entry is money for company shares — it can only be undone by the opposite event on the Shares page" };
+  }
+  if (entry.debtTxnId) {
+    return { ok: false, error: "This entry is a loan or a repayment — it belongs to the debt and can't be removed on its own" };
   }
   if (entry.investorTxnId) {
     return {

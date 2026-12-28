@@ -43,6 +43,15 @@ export type HistoryContract = {
   closedDay: string | null;
 };
 
+/** A debt is not an investment: it is told here, and never moves what they are owed as one. */
+export type HistoryDebt = {
+  id: string;
+  stockedDay: string | null;
+  amount: { toString(): string };
+  createdAt: Date;
+  txns: { id: string; type: string; amount: { toString(): string }; day: string; createdAt: Date; note: string | null }[];
+};
+
 export const HISTORY_EVENTS = {
   CONTRACT_START: "চুক্তি শুরু",
   HELD_IN: "আমানত হিসেবে জমা",
@@ -60,6 +69,10 @@ export const HISTORY_EVENTS = {
   EXIT_ADJUST: "শেষ সমন্বয়",
   EXIT_PAID: "পাওনা শোধ",
   CONTRACT_END: "চুক্তি শেষ",
+  DEBT_RECEIVED: "ধার নেওয়া হলো",
+  DEBT_GOODS: "বাকিতে মাল কেনা হলো",
+  DEBT_REPAID: "দেনা শোধ",
+  DEBT_WAIVED: "দেনায় ছাড়",
 } as const;
 export type HistoryEvent = keyof typeof HISTORY_EVENTS;
 
@@ -68,9 +81,10 @@ export const HISTORY_FILTERS: Record<string, HistoryEvent[]> = {
   all: [],
   profit: ["PROFIT", "REFILL"],
   loss: ["LOSS"],
-  money: ["CAPITAL_IN", "PROFIT_PAID", "PROFIT_ADVANCE", "CAPITAL_RETURN", "EXIT_PAID", "HELD_IN", "HELD_RETURNED", "PROFIT_REINVESTED"],
+  money: ["CAPITAL_IN", "PROFIT_PAID", "PROFIT_ADVANCE", "CAPITAL_RETURN", "EXIT_PAID", "HELD_IN", "HELD_RETURNED", "PROFIT_REINVESTED", "DEBT_RECEIVED", "DEBT_REPAID"],
+  debt: ["DEBT_RECEIVED", "DEBT_GOODS", "DEBT_REPAID", "DEBT_WAIVED"],
 };
-export const FILTER_LABEL: Record<string, string> = { all: "সব ঘটনা", profit: "শুধু লাভ", loss: "শুধু লস", money: "শুধু টাকা দেওয়া-নেওয়া" };
+export const FILTER_LABEL: Record<string, string> = { all: "সব ঘটনা", profit: "শুধু লাভ", loss: "শুধু লস", money: "শুধু টাকা দেওয়া-নেওয়া", debt: "শুধু দেনা" };
 
 export type HistoryRow = {
   key: string;
@@ -100,6 +114,7 @@ export function buildHistory(input: {
   txns: readonly HistoryTxn[];
   settlements: readonly HistorySettlement[];
   exits?: readonly HistoryExit[];
+  debts?: readonly HistoryDebt[];
 }): HistoryRow[] {
   const out: Draft[] = [];
   const add = (
@@ -161,6 +176,14 @@ export function buildHistory(input: {
     if (e.finalisedDay && e.finalAdjustment != null && big(e.finalAdjustment) !== ZERO) {
       const adj = big(e.finalAdjustment);
       add({ ...base, key: `adjust:${e.id}`, day: e.finalisedDay, event: "EXIT_ADJUST", rank: 4 }, adj, adj);
+    }
+  }
+
+  for (const d of input.debts ?? []) {
+    if (d.stockedDay) add({ key: `debt:${d.id}`, day: d.stockedDay, event: "DEBT_GOODS", contractId: d.id, rank: 1, at: d.createdAt.getTime() }, big(d.amount));
+    for (const t of d.txns) {
+      const amount = big(t.amount);
+      add({ key: `debt:${t.id}`, day: t.day, event: `DEBT_${t.type}` as HistoryEvent, contractId: d.id, rank: 5, at: t.createdAt.getTime(), note: t.note }, t.type === "RECEIVED" ? amount : -amount);
     }
   }
 

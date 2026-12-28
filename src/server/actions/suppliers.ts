@@ -126,6 +126,9 @@ export async function deleteSupplier(
     where: { id, workspaceId: gate.access.workspaceId },
     select: { name: true },
   });
+  if (await prisma.debt.count({ where: { supplierId: id, workspaceId: gate.access.workspaceId } })) {
+    return { ok: false, error: "This supplier is a lender the business has a debt with — keep it so the debt keeps its name" };
+  }
   await prisma.supplier.deleteMany({
     where: { id, workspaceId: gate.access.workspaceId },
   });

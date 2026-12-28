@@ -7,6 +7,7 @@ import { round2 } from "@/lib/money";
 import { splitByShare } from "@/lib/profit-share";
 import { ZERO, fromPaisa, sumPaisa, toPaisa } from "./paisa";
 import { poolAt, readBooks } from "./pool-data";
+import { waivedUpTo } from "./debt-view";
 import { ownersDistributable } from "./owner-view";
 import {
   holdingsAt, ownerEntitlements, ownerEras, payoutByLeft, splitByHoldings, totalShares,
@@ -81,11 +82,11 @@ export async function ownerBook(workspaceId: string): Promise<OwnerBook | null> 
   const upTo: bigint[] = [];
   for (const e of stretches.slice(0, -1)) {
     // The day may still be running, and what it brings belongs to the old owners.
-    const [made, theirs] = await Promise.all([profitUpTo(workspaceId, e.to!), investorsUpTo(workspaceId, e.to!)]);
-    upTo.push(made - theirs);
+    const [made, theirs, waived] = await Promise.all([profitUpTo(workspaceId, e.to!), investorsUpTo(workspaceId, e.to!), waivedUpTo(workspaceId, e.to!)]);
+    upTo.push(made + toPaisa(waived) - theirs);
   }
   // The last stretch is whatever is left, so the parts always make the whole.
-  upTo.push(toPaisa(round2(owners.profit.netProfit - owners.investorShare)));
+  upTo.push(toPaisa(round2(owners.profit.netProfit + owners.waived - owners.investorShare)));
   const eras = stretches.map((e, i) => ({ ...e, result: upTo[i] - (upTo[i - 1] ?? ZERO) }));
   const before = sumPaisa(given.map((g) => toPaisa(g.totalAmount.toString())));
   const accounts = ownerEntitlements(eras, [

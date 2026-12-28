@@ -16,6 +16,7 @@ import { ZERO, fromPaisa, maxPaisa, sumPaisa } from "./paisa";
 import { exitDue, heldTotal, loadPool, type PoolView } from "./pool-data";
 import { heldIn } from "./gate";
 import { PoolRefused } from "./pool-change";
+import { totalDebt, waivedUpTo } from "./debt-view";
 
 /**
  * What the owners may call theirs once somebody else's money is in the till.
@@ -142,14 +143,23 @@ export type OwnersCapital = BusinessCapitalSummary & {
   investorInvested: number;
   /** How much of what the treasury has bought was bought with it. */
   investorSpend: number;
+  /** Interest-free loans still to be paid back. */
+  loans: number;
 };
 
 /** businessCapitalSummary, with investors' money told apart from the owners'. */
 export async function ownersCapital(workspaceId: string): Promise<OwnersCapital> {
-  const [s, { partners, investors, owners }] = await Promise.all([
+  const [found, { partners, investors, owners }, debt] = await Promise.all([
     businessCapitalSummary(workspaceId),
     balancesWithInvestors(workspaceId),
+    totalDebt(workspaceId),
   ]);
+  // Instalments already paid come off what suppliers are owed; a loan is owed
+  // to nobody that figure knows about.
+  const s = {
+    ...found, loans: debt.qard, supplierDue: round2(found.supplierDue + debt.beyondSuppliers - debt.qard),
+    businessHoldings: round2(found.businessHoldings - debt.beyondSuppliers),
+  };
   if (investors.length + owners.length === 0) return { ...s, investorInvested: 0, investorSpend: 0 };
   const sum = (rows: Iterable<PartnerBalance>, key: "treasuryCapitalSpend" | "treasuryCapitalRemaining" | "netCapital" | "depositedToTreasury") =>
     round2([...rows].reduce((n, b) => n + b[key], 0));
@@ -194,6 +204,8 @@ export type OwnersProfit = {
   profit: BusinessProfit;
   /** The investors' part of everything the business has made or lost. */
   investorShare: number;
+  /** Debt lenders let go of: the business's gain, though no sale made it. */
+  waived: number;
   /** What is left of the owners' part. The same as before with no investors. */
   distributable: number;
   /** The hard stop while a pool is open: the owners' undrawn profit. Null without one. */
@@ -202,16 +214,17 @@ export type OwnersProfit = {
 
 /** Profit still the owners' to hand out (৩.৪). */
 export async function ownersDistributable(workspaceId: string, given?: PoolView | null): Promise<OwnersProfit> {
-  const [profit, view, closed, settled] = await Promise.all([
+  const [profit, view, closed, settled, waived] = await Promise.all([
     totalBusinessProfit(workspaceId),
     given === undefined ? loadPool(workspaceId) : given,
     closedPoolsShare(workspaceId),
     settledBefore(workspaceId),
+    waivedUpTo(workspaceId),
   ]);
   if (!view) {
     return {
-      profit, investorShare: closed, limit: null,
-      distributable: closed || settled ? round2(profit.distributableProfit - closed - settled) : profit.distributableProfit,
+      profit, investorShare: closed, waived, limit: null,
+      distributable: closed || settled || waived ? round2(profit.distributableProfit + waived - closed - settled) : profit.distributableProfit,
     };
   }
   // Whichever is more: what has been earned on finished orders, or what it will
@@ -220,8 +233,8 @@ export async function ownersDistributable(workspaceId: string, given?: PoolView 
   const investorShare = round2(fromPaisa(sumPaisa(shares)) + closed);
   const limit = fromPaisa(view.standing.owners.undrawn);
   return {
-    profit, investorShare, limit,
-    distributable: Math.min(round2(profit.distributableProfit - investorShare - settled), limit),
+    profit, investorShare, waived, limit,
+    distributable: Math.min(round2(profit.distributableProfit + waived - investorShare - settled), limit),
   };
 }
 
@@ -255,7 +268,7 @@ export async function investorEarmark(workspaceId: string, given?: PoolView | nu
  * the transaction: if it moved in between, the decision was about old figures.
  */
 export async function poolStamp(tx: Prisma.TransactionClient, workspaceId: string): Promise<string> {
-  const [pool, period, txns, settlements, given, events, exits, shares] = await Promise.all([
+  const [pool, period, txns, settlements, given, events, exits, shares, debts] = await Promise.all([
     tx.investmentPool.findUnique({ where: { openKey: workspaceId }, select: { id: true } }),
     tx.poolPeriod.aggregate({ where: { workspaceId, pool: { openKey: workspaceId } }, _max: { seq: true } }),
     tx.investorTxn.aggregate({ where: { workspaceId }, _count: true, _sum: { amount: true } }),
@@ -264,9 +277,11 @@ export async function poolStamp(tx: Prisma.TransactionClient, workspaceId: strin
     tx.ownerCapitalEvent.count({ where: { workspaceId } }),
     tx.investorExit.count({ where: { workspaceId, value: { not: null } } }),
     tx.shareEvent.count({ where: { workspaceId, status: "CONFIRMED" } }),
+    tx.debt.findMany({ where: { workspaceId, status: { in: ["OPEN", "CLOSED"] } }, select: { id: true, _count: { select: { txns: true } } }, orderBy: { id: "asc" } }),
   ]);
   return [
     pool?.id, period._max.seq, txns._count, txns._sum.amount, settlements, given._count, given._sum.totalAmount, events, exits, shares,
+    debts.map((d) => `${d.id}:${d._count.txns}`).join(","),
   ].join("|");
 }
 

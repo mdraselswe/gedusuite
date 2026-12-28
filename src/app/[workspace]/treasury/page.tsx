@@ -9,13 +9,13 @@ import {
   cashHeldByMember,
   totalDue,
   paidNotDeposited,
-  supplierDues,
 } from "@/lib/finance";
 import { serverT } from "@/lib/session";
 import { TreasuryManager } from "@/components/treasury/treasury-manager";
 import { Pagination, parsePage } from "@/components/ui/pagination";
 import { EarmarkNotice } from "@/components/investors/earmark-notice";
 import { ownersDistributable } from "@/lib/investors/owner-view";
+import { supplierDuesNow } from "@/lib/investors/debt-view";
 import { ownerShares } from "@/lib/investors/owner-shares";
 import { runningPool } from "@/lib/investors/pool-guards";
 import { PageHeader } from "@/components/ui/page-header";
@@ -85,7 +85,7 @@ export default async function TreasuryPage({
         take: 200, // client-side pagination in the table handles the rest
       }),
       // What the balance above is already spoken for — see the card below.
-      supplierDues(workspaceId),
+      supplierDuesNow(workspaceId),
     ]);
 
   const { profit } = owners;

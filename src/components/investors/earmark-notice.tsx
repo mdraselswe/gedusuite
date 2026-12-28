@@ -2,6 +2,7 @@ import { InfoNote } from "@/components/ui/info-note";
 import { Money } from "@/components/ui/money";
 import { prisma } from "@/lib/prisma";
 import { treasuryBalance } from "@/lib/finance";
+import { totalDebt } from "@/lib/investors/debt-view";
 import { investorEarmark } from "@/lib/investors/owner-view";
 
 /**
@@ -11,10 +12,17 @@ import { investorEarmark } from "@/lib/investors/owner-view";
 export async function EarmarkNotice({ workspaceId, always }: { workspaceId: string; always?: boolean }) {
   const ws = await prisma.workspace.findUnique({ where: { id: workspaceId }, select: { investorsEnabled: true } });
   if (!ws?.investorsEnabled) return null;
-  const [mark, till] = await Promise.all([investorEarmark(workspaceId), treasuryBalance(workspaceId)]);
+  const [mark, till, debt] = await Promise.all([investorEarmark(workspaceId), treasuryBalance(workspaceId), totalDebt(workspaceId)]);
   const free = till - mark.total;
-  if (mark.total <= 0 || (!always && free > 0)) return null;
+  const loan = always && debt.qard > 0 && (
+    <InfoNote title="এর মধ্যে ধারের টাকা">
+      <p>সুদমুক্ত ধারের <Money value={debt.qard} exact /> এখনো ফেরত দেওয়া বাকি। ট্রেজারির টাকা থেকে এটা বাদ দিলে থাকে <Money value={till - debt.qard} exact />।</p>
+    </InfoNote>
+  );
+  if (mark.total <= 0 || (!always && free > 0)) return loan || null;
   return (
+    <>
+    {loan}
     <InfoNote tone={free < 0 ? "warn" : undefined} title="ট্রেজারির এই টাকা investor-দের">
       <p>
         ট্রেজারির <Money value={till} />-এর মধ্যে <Money value={mark.total} /> তাঁদের: না-তোলা লাভ{" "}
@@ -26,5 +34,6 @@ export async function EarmarkNotice({ workspaceId, always }: { workspaceId: stri
         )}
       </p>
     </InfoNote>
+    </>
   );
 }

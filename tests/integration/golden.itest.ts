@@ -63,9 +63,9 @@ describe("golden master", () => {
     expect((await balancesWithInvestors(ws)).partners).toEqual(balances);
     // Reading the ledger a second way, in owner-view, must be the same reading.
     expect((await balancesWithInvestors(ws, true)).partners).toEqual(balances);
-    expect(await ownersCapital(ws)).toEqual({ ...capital, investorInvested: 0, investorSpend: 0 });
+    expect(await ownersCapital(ws)).toEqual({ ...capital, investorInvested: 0, investorSpend: 0, loans: 0 });
     expect(await ownersDistributable(ws)).toEqual({
-      profit, investorShare: 0, limit: null, distributable: profit.distributableProfit,
+      profit, investorShare: 0, waived: 0, limit: null, distributable: profit.distributableProfit,
     });
     expect((await investorEarmark(ws)).total).toBe(0);
   });

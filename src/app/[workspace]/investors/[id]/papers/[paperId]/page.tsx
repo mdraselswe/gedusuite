@@ -9,7 +9,7 @@ import { investorPage } from "@/lib/investors/page-access";
 export default async function PaperPage({ params }: { params: Promise<{ workspace: string; id: string; paperId: string }> }) {
   const { workspace: slug, id, paperId } = await params;
   const { workspaceId, canManage } = await investorPage(slug);
-  const row = await prisma.contractDocument.findFirst({ where: { id: paperId, workspaceId, contract: { investorId: id } } });
+  const row = await prisma.contractDocument.findFirst({ where: { id: paperId, workspaceId, OR: [{ contract: { investorId: id } }, { debt: { investorId: id } }] } });
   if (!row) notFound();
   // Somebody's ID number and address are on it: the owners' eyes only.
   if (row.kind === "CONTRACT" && !canManage) redirect(`/${slug}/investors/${id}`);

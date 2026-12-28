@@ -14,7 +14,11 @@ import { ActionForm, Fold, KindBadges } from "@/components/investors/bits";
 import { ContractForm, InvestorBoxes, type InvestorDetails } from "@/components/investors/contract-form";
 import { ContractCard } from "@/components/investors/contract-card";
 import { ContractSteps } from "@/components/investors/contract-steps";
+import { DebtCard, DebtForm } from "@/components/investors/debt-forms";
 import { HistoryView } from "@/components/investors/history-view";
+import { Money } from "@/components/ui/money";
+import { debtRows, goodsList } from "@/lib/investors/debt-screen";
+import { businessOf } from "@/lib/investors/documents";
 import { contractRow, investorsOverview } from "@/lib/investors/load";
 import type { DocumentKind } from "@/lib/investors/document";
 import { summarise } from "@/lib/investors/history";
@@ -37,6 +41,13 @@ export default async function InvestorPage({ params }: { params: Promise<{ works
   });
   if (!investor) notFound();
   const today = dhakaToday();
+  const ws = await prisma.workspace.findUniqueOrThrow({ where: { id: access.workspaceId }, select: { debtsEnabled: true } });
+  const [debts, goods, business, papers] = ws.debtsEnabled
+    ? await Promise.all([
+        debtRows(access.workspaceId, id), goodsList(access.workspaceId), businessOf(prisma, access.workspaceId),
+        prisma.contractDocument.count({ where: { workspaceId: access.workspaceId, kind: "CONTRACT" } }),
+      ])
+    : [[], [], null, 0];
   const [[overview], now] = await Promise.all([
     investorsOverview(access.workspaceId, id),
     readPoolNow(access.workspaceId),
@@ -97,12 +108,13 @@ export default async function InvestorPage({ params }: { params: Promise<{ works
         <TabsList>
           <TabsTrigger value="history">History</TabsTrigger>
           <TabsTrigger value="contracts">চুক্তি</TabsTrigger>
+          {business && <TabsTrigger value="debts">দেনা</TabsTrigger>}
           {canManage && <TabsTrigger value="details">তথ্য</TabsTrigger>}
         </TabsList>
         <TabsContent value="history">
           <HistoryView
             slug={slug} investorId={id} rows={overview.history}
-            contracts={contracts.map((c) => ({ id: c.id, number: c.number }))}
+            contracts={[...contracts, ...debts].map((c) => ({ id: c.id, number: c.number }))}
           />
         </TabsContent>
         <TabsContent value="contracts" className="space-y-4">
@@ -123,6 +135,15 @@ export default async function InvestorPage({ params }: { params: Promise<{ works
             </ContractCard>
           ))}
         </TabsContent>
+        {business && (
+          <TabsContent value="debts" className="space-y-4">
+            {overview.debt > 0 && <p className="text-sm">ব্যবসার কাছে তাঁর পাওনা দেনা: <Money value={overview.debt} exact />। বিনিয়োগের হিসাবের সাথে এর যোগ নেই।</p>}
+            {canManage && (
+              <Fold title="+ নতুন দেনার খসড়া" open={debts.length === 0}><DebtForm slug={slug} investorId={id} goods={goods} today={today} /></Fold>
+            )}
+            {debts.map((d) => <DebtCard key={d.id} slug={slug} d={d} goods={goods} business={business} today={today} canManage={canManage} first={papers === 0} />)}
+          </TabsContent>
+        )}
         {canManage && (
           <TabsContent value="details">
             <ActionForm action={saveInvestor.bind(null, slug, id)} submit="সেভ করুন">
