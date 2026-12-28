@@ -52,6 +52,10 @@ function checksOf(form: FormData): Checks {
   return {
     stockCounted: form.get("stockCounted") === "1",
     treasuryCounted: typed !== "" && Number.isFinite(n) ? n : null,
+    ratesConsent: String(form.get("ratesConsent") ?? "").trim(),
+    rates: [...form.entries()].flatMap(([k, v]) =>
+      k.startsWith("rate:") && String(v).trim() !== "" ? [{ contractId: k.slice(5), percent: Number(v) }] : [],
+    ),
     countedDifferently: [...form.entries()].flatMap(([k, v]) =>
       k.startsWith("count:") && String(v).trim() !== "" ? [{ id: k.slice(6), counted: Number(v) }] : [],
     ),
@@ -111,7 +115,7 @@ async function writeReceipt(
   const mine = plan.next.shares.find((s) => s.contractId === c.id)!.capital;
   await storePaper(tx, c.workspaceId, c.id, receiptPaper(await headFor(tx, c, "RECEIPT", "R", today), {
     ...d, capital: fromPaisa(mine), total: fromPaisa(plan.next.ownersCapital + sumPaisa(plan.next.shares.map((s) => s.capital))),
-    signedBps: c.signedShareBps, startsOn: addDays(today, 1), endDay: days.endDay, rate: rateOf(c),
+    signedBps: c.signedShareBps, startsOn: addDays(today, 1), endDay: days.endDay, rate: plan.next.shares.find((s) => s.contractId === c.id)!.rate,
     dates: schedule(days, c.terms).map((x) => x.day).filter((x) => x > today),
   }));
 }
@@ -293,6 +297,23 @@ export async function reinvestProfit(slug: string, contractId: string, form: For
   } catch (e) {
     return refused(e);
   }
+}
+
+/**
+ * A partner's loss has gone past their capital, and everybody has agreed the
+ * owners carry what is over. Until this is written nothing can be settled.
+ */
+export async function settleOverLoss(slug: string, contractId: string, form: FormData): Promise<InvestorResult> {
+  const gate = await investorGate(slug, "full");
+  if (!gate.ok) return gate;
+  const { workspaceId } = gate;
+  const parsed = z.object({ consent }).safeParse(get(form));
+  if (!parsed.success) return failed(parsed.error);
+  const now = await readPoolNow(workspaceId);
+  if (!now.view?.standing.contracts.get(contractId)?.overLoss) return { ok: false, error: "এই চুক্তিতে মূলধনের বেশি লস নেই" };
+  const c = await prisma.investmentContract.update({ where: { id: contractId, workspaceId }, data: { overLossConsent: parsed.data.consent } });
+  await log(gate.access, "InvestmentContract", contractId, c.number, `Loss past the capital under ${c.number} goes to the owners, by agreement`);
+  return done(slug);
 }
 
 async function activeContract(workspaceId: string, id: string) {

@@ -1,4 +1,4 @@
-import { ZERO, fromPaisa, sumPaisa } from "./paisa";
+import { FULL_BPS, ZERO, fromPaisa, sumPaisa } from "./paisa";
 import { partialWithdrawal, type ContractMoney, type EraPart, type Rate } from "./entitlement";
 import {
   claimsFit,
@@ -24,7 +24,9 @@ export type PoolChange =
   | { kind: "LEAVE"; contractId: string }
   | { kind: "OWNERS_IN"; amount: bigint }
   | { kind: "OWNERS_OUT"; amount: bigint }
-  | { kind: "OWNERS_CAPITALISE"; amount: bigint };
+  | { kind: "OWNERS_CAPITALISE"; amount: bigint }
+  /** A musharaka partner's rate as both sides now agree it. */
+  | { kind: "RATE"; contractId: string; bps: number };
 
 export class PoolRefused extends Error {
   constructor(message: string) {
@@ -59,6 +61,8 @@ export type PoolNow = {
   parts: readonly EraPart[];
   ownersCapital: bigint;
   money: readonly ContractMoney[];
+  /** Musharaka partners who don't work: never more profit than their capital's share. */
+  sleeping?: ReadonlySet<string>;
 };
 
 export function nextPeriod(now: PoolNow, changes: readonly PoolChange[]): NextPeriod {
@@ -141,6 +145,9 @@ export function nextPeriod(now: PoolNow, changes: readonly PoolChange[]): NextPe
       case "OWNERS_OUT":
         owners -= c.amount;
         break;
+      case "RATE":
+        find(c.contractId).rate = { of: "TOTAL", bps: c.bps };
+        break;
     }
   }
 
@@ -149,9 +156,23 @@ export function nextPeriod(now: PoolNow, changes: readonly PoolChange[]): NextPe
   }
   let parts: EraPart[] = shares.map((s) => ({ contractId: s.contractId, capital: s.capital, rate: s.rate }));
   let ratesEased = false;
+  // Somebody's own money is never held back over a rate (৩.৩).
+  const leaving = changes.every((c) => c.kind === "WITHDRAW" || c.kind === "LEAVE");
+  const total = owners + sumPaisa(shares.map((s) => s.capital));
+  for (const s of shares) {
+    if (s.rate.of !== "TOTAL" || !now.sleeping?.has(s.contractId)) continue;
+    const most = Number((s.capital * BigInt(FULL_BPS)) / total);
+    if (s.rate.bps <= most) continue;
+    if (!leaving) {
+      throw new PoolRefused(
+        `যে অংশীদার কাজ করেন না, তাঁর লাভের হার মূলধনের অংশের চেয়ে বেশি হতে পারে না: অংশ এখন ${(most / 100).toFixed(2)}%, হার ${(s.rate.bps / 100).toFixed(2)}%।`,
+      );
+    }
+    s.rate = { of: "TOTAL", bps: most };
+    ratesEased = true;
+  }
+  parts = shares.map((s) => ({ contractId: s.contractId, capital: s.capital, rate: s.rate }));
   if (parts.length && !claimsFit(parts, owners)) {
-    // Somebody's own money is never held back over this (৩.৩).
-    const leaving = changes.every((c) => c.kind === "WITHDRAW" || c.kind === "LEAVE");
     if (!leaving) {
       const out = changes.find((c) => c.kind === "OWNERS_OUT");
       const room = out ? maxOwnersWithdrawal(parts, owners + (out as { amount: bigint }).amount) : null;
@@ -162,7 +183,7 @@ export function nextPeriod(now: PoolNow, changes: readonly PoolChange[]): NextPe
     }
     const eased = easeMusharakaRates(parts, owners, { parts: now.parts, ownersCapital: now.ownersCapital });
     parts = eased.parts;
-    ratesEased = eased.changed;
+    ratesEased ||= eased.changed;
     shares.forEach((s, i) => (s.rate = parts[i].rate));
   }
   return { ownersCapital: owners, shares, withdrawals, claimBps: totalClaimBps(parts, owners), ratesEased };

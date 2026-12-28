@@ -4,7 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { changeTerms } from "@/server/actions/investors";
 import {
-  cancelExitNotice, closeExit, finaliseExit, giveExitNotice, payAdvance, payExit, putMoneyToWork, reinvestProfit, settleExit,
+  cancelExitNotice, closeExit, finaliseExit, giveExitNotice, payAdvance, payExit, putMoneyToWork, reinvestProfit, settleExit, settleOverLoss,
 } from "@/server/actions/investment-pools";
 import { closeCycle, payProfit, recordAnswer, recordSent, resolveDispute } from "@/server/actions/settlements";
 import { ActionForm, Fold, LongBox, NumberBox, PickBox, TextBox } from "@/components/investors/bits";
@@ -28,6 +28,16 @@ export function ContractSteps(p: Props) {
   return (
     <div className="space-y-3">
       {s.live && <Standing s={s} />}
+      {s.overLoss && canManage && (
+        <Fold title="লস তাঁর মূলধনের চেয়ে বেশি: সিদ্ধান্ত লিখুন" open>
+          <ActionForm
+            action={(f) => settleOverLoss(slug, c.id, f)} submit="সিদ্ধান্ত সেভ করুন"
+            confirm="তাঁর লস তাঁর মূলধনেই থামবে, বাকি লস ব্যবসার মালিকদের। এটা আর ফেরানো যাবে না।"
+          >
+            <LongBox name="consent" label="সব অংশীদার কবে, কীভাবে মেনে নিলেন যে বাকি লস মালিকদের" required />
+          </ActionForm>
+        </Fold>
+      )}
       {canManage && c.held > 0 && (c.status as string) !== "EXITING" && (
         <Fold title={`আমানতের ${bn(c.held.toLocaleString("en-IN"))} টাকা খাটানো শুরু করুন`} open>
           <ActionForm
@@ -241,7 +251,7 @@ function ExitSteps({ slug, s, sheet, today, canManage, e }: Props & { e: Contrac
             </div>
           )}
           <LongBox name="consent" label="মূল্যে দুই পক্ষের সম্মতি: কবে, কীভাবে" required />
-          <CheckBoxes sheet={sheet} />
+          <CheckBoxes sheet={sheet} leaving={route !== "TRANSFER"} />
         </ActionForm>
       )}
       {canManage && e.status === "NOTICE" && waitingValue && (

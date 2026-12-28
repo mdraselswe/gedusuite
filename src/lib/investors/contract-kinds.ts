@@ -29,7 +29,7 @@ export const CONTRACT_KIND_INFO: Record<
     hint: "অংশীদার, লস মূলধনের অনুপাতে",
     solid: "bg-violet-600 text-white",
     line: "border-violet-600/60 text-violet-700 dark:text-violet-400",
-    ready: false,
+    ready: true,
   },
   MURABAHA: {
     label: "মুরাবাহা",

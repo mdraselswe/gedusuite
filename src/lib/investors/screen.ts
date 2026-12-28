@@ -26,7 +26,18 @@ export function capitalOf(now: PoolNowData): { owners: number; investors: number
 /** What somebody has to look at before confirming a valuation. */
 export async function checkSheet(now: PoolNowData) {
   const { shelf } = await valuationFacts(now.books);
-  return { treasury: now.books.treasury, shelf: shelf.map(({ id, name, count }) => ({ id, name, count })) };
+  const partners = (now.view?.parts ?? []).filter((p) => p.rate.of === "TOTAL");
+  const names = partners.length
+    ? await prisma.investmentContract.findMany({ where: { id: { in: partners.map((p) => p.contractId) }, workspaceId: now.workspaceId }, select: { id: true, number: true, investor: { select: { name: true } } } })
+    : [];
+  return {
+    /** Musharaka partners, whose rate has to be agreed again with every new ratio. */
+    partners: partners.map((p) => {
+      const c = names.find((x) => x.id === p.contractId)!;
+      return { contractId: p.contractId, label: `${c.investor.name} (${c.number})`, percent: p.rate.bps / 100 };
+    }),
+    treasury: now.books.treasury, shelf: shelf.map(({ id, name, count }) => ({ id, name, count })),
+  };
 }
 export type CheckSheet = Awaited<ReturnType<typeof checkSheet>>;
 
@@ -144,7 +155,8 @@ export async function contractState(now: PoolNowData, c: ContractForCycle) {
     entitled: at ? fromPaisa(at.total) : 0,
     ownersUndrawn: now.view ? fromPaisa(now.view.standing.owners.undrawn) : 0,
     whole: round2(Object.values(capitalOf(now)).reduce((a, b) => a + b, 0)),
-    rate: rateOf(c),
+    rate: now.view?.parts.find((p) => p.contractId === c.id)?.rate ?? rateOf(c),
+    overLoss: at?.overLoss ?? false,
     next: cycle?.next ? { day: cycle.next.day, payout: cycle.next.payout, late: cycle.late } : null,
     settlements: lines,
     exits: exits.map((e) => ({

@@ -145,6 +145,17 @@ export function addendumPaper(h: PaperHead, d: { from: TermSettings; to: TermSet
   ]);
 }
 
+/** A musharaka partner's new rate, from the next ratio on. */
+export function ratePaper(h: PaperHead, d: { from: number; to: number; startsOn: string; why: string | null }): Doc {
+  return paper("ADDENDUM", "চুক্তির সংযোজনী: লাভের হার", h, [
+    p(`চুক্তি ${h.contractNumber}-এ লাভের হার ${bnDay(d.startsOn)} থেকে বদলাচ্ছে। ওই দিনের আগের লাভ-লস আগের হারেই থাকবে।`),
+    { t: "table", head: ["শর্ত", "আগে", "এখন থেকে"], rows: [["ব্যবসার মোট লাভের কত ভাগ", pc2(d.from), pc2(d.to)]] },
+    p(d.why ? `সম্মতি: ${d.why}` : "একজন অংশীদার টাকা তোলায় অনুপাত বদলেছে। মূল চুক্তিতে লেখা নিয়মে হার নিজে কমেছে।"),
+    p("লস আগের মতোই মূলধনের অনুপাতে। চুক্তির বাকি সব ধারা একই থাকবে।"),
+    both(h),
+  ]);
+}
+
 /** What their part was worth on the way out, and how it will be paid. */
 export function exitPaper(h: PaperHead, d: {
   value: number; profitPart: number; capitalPart: number; put: number; result: number; route: keyof typeof ROUTE_LABEL; payWithin: number; partial: boolean;

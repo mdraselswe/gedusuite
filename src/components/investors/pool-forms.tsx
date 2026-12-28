@@ -15,7 +15,8 @@ import type { CheckSheet } from "@/lib/investors/screen";
 import { formatMoney, toneForBalance } from "@/lib/money";
 
 /** What a person confirms with their own eyes before any new ratio. */
-export function CheckBoxes({ sheet }: { sheet: CheckSheet }) {
+/** `leaving`: money going out, where a partner's rate comes down by the contract's own rule. */
+export function CheckBoxes({ sheet, leaving }: { sheet: CheckSheet; leaving?: boolean }) {
   return (
     <div className="space-y-3 rounded-lg bg-muted/50 p-3">
       <p className="text-sm font-medium">আগে মিলিয়ে নিন</p>
@@ -38,6 +39,17 @@ export function CheckBoxes({ sheet }: { sheet: CheckSheet }) {
         </ul>
       </details>
       <TickBox name="stockCounted" required label="সব মাল হাতে গুনে মিলিয়েছি" />
+      {!leaving && sheet.partners.length > 0 && (
+        <div className="space-y-3 border-t pt-3">
+          <p className="text-sm">অনুপাত বদলাচ্ছে, তাই মুশারাকা অংশীদারের হার আবার ঠিক করতে হবে</p>
+          <div className="grid gap-3 sm:grid-cols-2">
+            {sheet.partners.map((p) => (
+              <NumberBox key={p.contractId} name={`rate:${p.contractId}`} label={`${p.label}: মোট লাভের কত %`} max={100} defaultValue={p.percent} required />
+            ))}
+          </div>
+          <LongBox name="ratesConsent" label="এই হারে তাঁদের সম্মতি: কবে, কীভাবে" required />
+        </div>
+      )}
     </div>
   );
 }

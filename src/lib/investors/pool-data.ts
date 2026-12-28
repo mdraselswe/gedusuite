@@ -477,7 +477,7 @@ export async function poolAt(b: Books, pool: LoadedPool, asOf: string): Promise<
       taken: dec(share.taken) + sumPaisa(paid.map((t) => dec(t.amount))),
       finalised: dec(share.finalised),
       frozen: c.frozenEntitled === null || !leftBy(row, rows) ? undefined : dec(c.frozenEntitled),
-      stopsAtCapital: c.kind !== "MUSHARAKA",
+      stopsAtCapital: c.kind !== "MUSHARAKA" || !!c.overLossConsent,
     };
   });
 

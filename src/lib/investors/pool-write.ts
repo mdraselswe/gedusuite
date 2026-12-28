@@ -5,8 +5,8 @@ import { treasuryBalance } from "@/lib/finance";
 import { ConcurrentWrite, runSerializable } from "@/lib/tx";
 import { computeOrderTotals } from "@/lib/orders";
 import { round2 } from "@/lib/money";
-import { businessOf, storePaper } from "./documents";
-import { statementPaper } from "./papers";
+import { businessOf, nextPaperNumber, storePaper } from "./documents";
+import { ratePaper, statementPaper } from "./papers";
 import { ZERO, fromPaisa, sumPaisa, toPaisa } from "./paisa";
 import { addDays } from "./contract-rules";
 import {
@@ -45,6 +45,9 @@ export type Checks = {
   /** Variants whose count on the shelf wasn't the one shown. */
   countedDifferently: { id: string; counted: number }[];
   treasuryCounted: number | null;
+  /** Musharaka rates for the new ratio, in percent, and how they were agreed. */
+  rates?: { contractId: string; percent: number }[];
+  ratesConsent?: string;
 };
 
 export type PoolNowData = {
@@ -100,6 +103,7 @@ export function ledgerProblems(view: PoolView, extra: HoldingsExtra): { key: str
       message: `${q.nobodyPaid.count}টি কেনা বা খরচে (${q.nobodyPaid.amount.toFixed(2)}) টাকা কে দিলেন লেখা নেই। উৎস ঠিক করুন।`,
     });
   }
+  // Until everybody has sat down over it (ফেজ ৯); see settleOverLoss.
   const over = [...view.standing.contracts].filter(([, c]) => c.overLoss);
   if (over.length) {
     out.push({ key: "overLoss", message: "একজন অংশীদারের লস তাঁর মূলধনের চেয়ে বেশি হয়ে গেছে। আগে সবাই বসে সিদ্ধান্ত নিন।" });
@@ -134,6 +138,26 @@ export async function poolTx<T>(now: PoolNowData, work: (tx: Prisma.TransactionC
 
 export type PeriodWrite = { now: PoolNowData; next: NextPeriod; pool: LoadedPool | null; reason: string; checks: Checks };
 
+/**
+ * A new ratio needs every musharaka partner's rate agreed again, the same or
+ * another (ফেজ ৯). Money going out doesn't wait for it: how a rate then comes
+ * down was signed in the contract itself.
+ */
+async function withRates(now: PoolNowData, checks: Checks, list: PoolChange[]): Promise<PoolChange[]> {
+  const partners = (now.view?.parts ?? []).filter((p) => p.rate.of === "TOTAL");
+  const going = list.flatMap((c) => (c.kind === "LEAVE" ? [c.contractId] : []));
+  const staying = partners.filter((p) => !going.includes(p.contractId));
+  if (!staying.length || list.every((c) => c.kind === "WITHDRAW" || c.kind === "LEAVE")) return list;
+  if (!checks.ratesConsent) throw new PoolRefused("অনুপাত বদলাচ্ছে। মুশারাকা অংশীদারের হার কত থাকবে, আর তিনি কীভাবে সম্মতি দিলেন, লিখুন।");
+  const rates = staying.map((p): PoolChange => {
+    const typed = checks.rates?.find((r) => r.contractId === p.contractId);
+    const bps = typed ? Math.round(typed.percent * 100) : p.rate.bps;
+    if (!Number.isInteger(bps) || bps < 0 || bps > 10_000) throw new PoolRefused("হার ০% থেকে ১০০%-এর মধ্যে দিন");
+    return { kind: "RATE", contractId: p.contractId, bps };
+  });
+  return [...rates, ...list];
+}
+
 /** Work out the next ratio period, or throw with every reason it can't be. */
 export async function planPeriod(
   workspaceId: string,
@@ -143,22 +167,42 @@ export async function planPeriod(
 ): Promise<PeriodWrite> {
   const now = await readPoolNow(workspaceId);
   refuseIf(await problemsNow(now, checks));
-  const list = await changes(now);
   const view = now.view;
+  const list = await withRates(now, checks, await changes(now));
+  const sleeping = new Set(
+    (await prisma.investmentContract.findMany({ where: { workspaceId, kind: "MUSHARAKA", investorWorks: false }, select: { id: true } })).map((c) => c.id),
+  );
   const gross = valuationLines(grossValuation(now.books, now.extra)).total;
   const next = view
-    ? nextPeriod({ standing: view.standing, parts: view.parts, ownersCapital: view.eras[view.eras.length - 1].ownersCapital, money: view.money }, list)
+    ? nextPeriod({ standing: view.standing, parts: view.parts, ownersCapital: view.eras[view.eras.length - 1].ownersCapital, money: view.money, sleeping }, list)
     : nextPeriod(
         {
           standing: {
             profit: ZERO, contracts: new Map(), capital: gross, assets: gross,
             owners: { entitled: ZERO, undrawn: ZERO, capital: gross, value: gross },
           },
-          parts: [], ownersCapital: gross, money: [],
+          parts: [], ownersCapital: gross, money: [], sleeping,
         },
         list,
       );
   return { now, next, pool: view?.pool ?? null, reason, checks };
+}
+
+/** A page for every musharaka partner whose rate is not what it was. */
+async function writeRatePapers(tx: Prisma.TransactionClient, w: PeriodWrite) {
+  for (const s of w.next.shares) {
+    const was = w.now.view?.parts.find((p) => p.contractId === s.contractId);
+    if (!was || was.rate.bps === s.rate.bps) continue;
+    const c = await tx.investmentContract.findUniqueOrThrow({ where: { id: s.contractId }, include: { investor: { select: { name: true } } } });
+    const today = w.now.books.today;
+    await storePaper(tx, c.workspaceId, c.id, ratePaper(
+      {
+        number: await nextPaperNumber(tx, c.id, c.number, "ADDENDUM", "A"), day: today,
+        business: await businessOf(tx, c.workspaceId), investor: c.investor.name, contractNumber: c.number,
+      },
+      { from: was.rate.bps, to: s.rate.bps, startsOn: addDays(today, 1), why: w.next.ratesEased ? null : (w.checks.ratesConsent ?? null) },
+    ));
+  }
 }
 
 /** Write the period. Opens the pool if this is its first. Returns the period's id. */
@@ -212,6 +256,7 @@ export async function writePeriod(tx: Prisma.TransactionClient, w: PeriodWrite):
       },
     },
   });
+  await writeRatePapers(tx, w);
   return { poolId, periodId: period.id, lines: valuation.lines };
 }
 

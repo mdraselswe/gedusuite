@@ -2129,6 +2129,9 @@ model InvestmentContract {
   frozenEntitled        Decimal?       @db.Decimal(14, 2)
   extraTerms            String?
   replacesId            String?
+  /// Musharaka only. A loss past their capital stops the books until everybody
+  /// has agreed in writing that the owners carry the rest; this is that note.
+  overLossConsent       String?
   createdAt             DateTime       @default(now())
 
   workspace   Workspace              @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
