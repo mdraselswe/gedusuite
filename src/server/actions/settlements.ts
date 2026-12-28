@@ -1,0 +1,210 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { z } from "zod";
+import { prisma } from "@/lib/prisma";
+import { failed } from "@/lib/form";
+import { recordActivity } from "@/lib/activity";
+import { dhakaDateField } from "@/lib/date-field";
+import { dhakaDayKey, dhakaToday } from "@/lib/dhaka-time";
+import { round2 } from "@/lib/money";
+import { investorGate, refused, type InvestorResult } from "@/lib/investors/gate";
+import { PoolRefused } from "@/lib/investors/pool-change";
+import { fromPaisa, minPaisa, toPaisa } from "@/lib/investors/paisa";
+import { poolAt } from "@/lib/investors/pool-data";
+import { payableNow, type TermsRow } from "@/lib/investors/settlement";
+import {
+  assertCash,
+  contractForCycle,
+  cycleFigures,
+  dueCycle,
+  ledgerProblems,
+  poolTx,
+  readPoolNow,
+  writeCycle,
+} from "@/lib/investors/pool-write";
+
+const get = (f: FormData) => Object.fromEntries([...f.entries()].filter(([, v]) => typeof v === "string"));
+const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "তারিখ দিন");
+
+function done(slug: string): InvestorResult {
+  revalidatePath(`/${slug}`, "layout");
+  return { ok: true };
+}
+
+/** Close a contract's next cycle: its figures as of that day, locked for good. */
+export async function closeCycle(slug: string, contractId: string): Promise<InvestorResult> {
+  const gate = await investorGate(slug, "full");
+  if (!gate.ok) return gate;
+  const { workspaceId } = gate;
+  try {
+    const now = await readPoolNow(workspaceId);
+    const c = await contractForCycle(workspaceId, contractId);
+    if (!c || c.status !== "ACTIVE" || !now.view) return { ok: false, error: "চুক্তিটি চালু অবস্থায় নেই" };
+    const { next, late } = dueCycle(c, now.books.today);
+    if (!next) return { ok: false, error: "সব চক্রের হিসাব বন্ধ হয়ে গেছে" };
+    if (!late) return { ok: false, error: `পরের হিসাব ${next.day} তারিখের। দিনটা শেষ হলে বন্ধ করা যাবে।` };
+    const problems = ledgerProblems(now.view, now.extra);
+    if (problems.length) {
+      throw new PoolRefused(problems.map((p) => p.message + (p.items ? ` ${p.items.slice(0, 5).join("; ")}` : "")).join("\n"));
+    }
+    const view = await poolAt(now.books, now.view.pool, next.day);
+    const f = cycleFigures(view, now.view, c, { payoutDay: next.payout, terms: next.terms });
+    const s = await poolTx(now, (tx) => writeCycle(tx, c, next.day, f, { payoutDay: next.payout, mode: next.terms.payoutMode, userId: gate.access.userId }));
+    await recordActivity(gate.access, {
+      action: "CREATE", entity: "InvestmentSettlement", entityId: s.id, entityLabel: `${c.number} #${s.cycle}`,
+      summary: `Closed ${c.number} up to ${next.day}: entitled ৳${fromPaisa(f.entitled)}`,
+    });
+    revalidatePath(`/${slug}`, "layout");
+    return { ok: true, id: s.id };
+  } catch (e) {
+    return refused(e);
+  }
+}
+
+const SentSchema = z.object({
+  sentVia: z.string().trim().min(1, "কোন মাধ্যমে পাঠালেন").max(60),
+  sentTo: z.string().trim().min(3, "কোন নম্বর বা ইমেইলে").max(120),
+  sentDay: day,
+  sentRef: z.string().trim().min(3, "মেসেজের লিংক, রেফারেন্স বা সইয়ের তারিখ দিন").max(300),
+});
+
+async function settlementOf(workspaceId: string, id: string) {
+  return prisma.investmentSettlement.findFirst({
+    where: { id, workspaceId },
+    include: { ack: true, txns: true, contract: { include: { terms: { orderBy: { createdAt: "asc" } }, investor: { select: { name: true } } } } },
+  });
+}
+
+/** Proof that the statement was sent. Until it is here no days are counted. */
+export async function recordSent(slug: string, settlementId: string, form: FormData): Promise<InvestorResult> {
+  const gate = await investorGate(slug, "full");
+  if (!gate.ok) return gate;
+  const parsed = SentSchema.safeParse(get(form));
+  if (!parsed.success) return failed(parsed.error);
+  const s = await settlementOf(gate.workspaceId, settlementId);
+  if (!s) return { ok: false, error: "হিসাবটি পাওয়া যায়নি" };
+  if (s.ack) return { ok: false, error: "পাঠানোর তথ্য আগেই লেখা হয়েছে" };
+  if (parsed.data.sentDay > dhakaToday() || parsed.data.sentDay < s.asOfDay) {
+    return { ok: false, error: "হিসাবের দিন থেকে আজ পর্যন্ত একটি তারিখ দিন", field: "sentDay" };
+  }
+  const { termsOn } = await import("@/lib/investors/settlement");
+  try {
+    await prisma.settlementAck.create({
+      data: {
+        ...parsed.data, workspaceId: gate.workspaceId, settlementId, recordedById: gate.access.userId,
+        disputeDays: termsOn(s.contract.terms as TermsRow[], s.asOfDay).disputeDays,
+      },
+    });
+  } catch (e) {
+    return refused(e);
+  }
+  await recordActivity(gate.access, {
+    action: "UPDATE", entity: "InvestmentSettlement", entityId: s.id, entityLabel: `${s.contract.number} #${s.cycle}`,
+    summary: `Statement sent by ${parsed.data.sentVia} on ${parsed.data.sentDay}`,
+  });
+  return done(slug);
+}
+
+const AnswerSchema = z.object({
+  answer: z.enum(["ACCEPTED", "DISPUTED"]), answerVia: z.string().trim().min(3, "কীভাবে জানালেন লিখুন").max(300),
+  disputedAmount: z.string().trim().optional(), disputeReason: z.string().trim().max(500).optional(),
+});
+
+export async function recordAnswer(slug: string, settlementId: string, form: FormData): Promise<InvestorResult> {
+  const gate = await investorGate(slug, "full");
+  if (!gate.ok) return gate;
+  const parsed = AnswerSchema.safeParse(get(form));
+  if (!parsed.success) return failed(parsed.error);
+  const d = parsed.data;
+  const s = await settlementOf(gate.workspaceId, settlementId);
+  if (!s?.ack) return { ok: false, error: "আগে হিসাব পাঠানোর তথ্য লিখুন" };
+  if (s.ack.answer) return { ok: false, error: "উত্তর আগেই লেখা হয়েছে" };
+  const disputed = d.answer === "DISPUTED" ? Number(d.disputedAmount) : null;
+  if (disputed !== null && (!(disputed > 0) || !d.disputeReason)) return { ok: false, error: "কত টাকা নিয়ে, কী আপত্তি লিখুন", field: "disputedAmount" };
+  await prisma.settlementAck.update({
+    where: { id: s.ack.id },
+    data: { answer: d.answer, answerDay: dhakaToday(), answerVia: d.answerVia, disputedAmount: disputed, disputeReason: disputed ? d.disputeReason : null },
+  });
+  await recordActivity(gate.access, {
+    action: "UPDATE", entity: "InvestmentSettlement", entityId: s.id, entityLabel: `${s.contract.number} #${s.cycle}`,
+    summary: disputed ? `Investor disputes ৳${disputed}` : "Investor accepted the statement",
+  });
+  return done(slug);
+}
+
+/** How an objection ended. The locked figures stay; a real mistake is put right in the books. */
+export async function resolveDispute(slug: string, settlementId: string, form: FormData): Promise<InvestorResult> {
+  const gate = await investorGate(slug, "full");
+  if (!gate.ok) return gate;
+  const parsed = z.object({ resolution: z.string().trim().min(5, "কী ঠিক হলো লিখুন").max(500) }).safeParse(get(form));
+  if (!parsed.success) return failed(parsed.error);
+  const s = await settlementOf(gate.workspaceId, settlementId);
+  if (s?.ack?.answer !== "DISPUTED" || s.ack.resolvedDay) return { ok: false, error: "মীমাংসার মতো আপত্তি নেই" };
+  await prisma.settlementAck.update({ where: { id: s.ack.id }, data: { resolvedDay: dhakaToday(), resolution: parsed.data.resolution } });
+  await recordActivity(gate.access, {
+    action: "UPDATE", entity: "InvestmentSettlement", entityId: s.id, entityLabel: `${s.contract.number} #${s.cycle}`, summary: "Objection settled",
+  });
+  return done(slug);
+}
+
+const PaySchema = z.object({
+  amount: z.coerce.number().positive("টাকার অঙ্ক দিন").max(9_999_999_999).transform(round2),
+  date: dhakaDateField, method: z.string().trim().max(60).optional(), requestKey: z.string().min(8).max(80),
+});
+
+/** Hand over settled profit: only from the latest cycle, and only what may go today. */
+export async function payProfit(slug: string, settlementId: string, form: FormData): Promise<InvestorResult> {
+  const gate = await investorGate(slug, "full");
+  if (!gate.ok) return gate;
+  const { workspaceId } = gate;
+  const parsed = PaySchema.safeParse(get(form));
+  if (!parsed.success) return failed(parsed.error);
+  const d = parsed.data;
+  try {
+    if (await prisma.investorTxn.findUnique({ where: { requestKey: d.requestKey } })) return { ok: true };
+    const [s, now] = [await settlementOf(workspaceId, settlementId), await readPoolNow(workspaceId)];
+    if (!s || !now.view) return { ok: false, error: "হিসাবটি পাওয়া যায়নি" };
+    const later = await prisma.investmentSettlement.count({ where: { contractId: s.contractId, cycle: { gt: s.cycle } } });
+    if (later) return { ok: false, error: "পরের চক্রের হিসাব হয়ে গেছে, টাকা সেখান থেকে দিন" };
+    const at = now.view.standing.contracts.get(s.contractId);
+    const c = s.contract;
+    if (!at || c.status !== "ACTIVE") return { ok: false, error: "চুক্তিটি চালু অবস্থায় নেই" };
+    const allowed = payableNow({
+      payable: toPaisa((s.snapshot as { payable: number }).payable),
+      paid: toPaisa(round2(s.txns.filter((t) => t.type === "PROFIT_PAID").reduce((n, t) => n + Number(t.amount), 0))),
+      ack: s.ack && { ...s.ack, disputedAmount: s.ack.disputedAmount === null ? null : toPaisa(s.ack.disputedAmount.toString()) },
+      today: now.books.today,
+    });
+    const most = fromPaisa(minPaisa(allowed, at.undrawn));
+    if (d.amount > most) {
+      return {
+        ok: false, field: "amount",
+        error: most > 0 ? `এখন সর্বোচ্চ ${most.toFixed(2)} দেওয়া যাবে` : "হিসাব পাঠানোর প্রমাণ, আর তাঁর সম্মতি বা আপত্তির সময় পার না হলে টাকা দেওয়া যায় না",
+      };
+    }
+    const id = await poolTx(now, async (tx) => {
+      await assertCash(tx, now, d.amount);
+      const t = await tx.investorTxn.create({
+        data: {
+          workspaceId, investorId: c.investorId, contractId: c.id, type: "PROFIT_PAID", amount: d.amount,
+          date: d.date.at, dateHasTime: d.date.hasTime, day: dhakaDayKey(d.date.at), method: d.method || null,
+          periodId: now.view!.periods.at(-1)!.row.id, settlementId, requestKey: d.requestKey,
+          treasuryEntry: {
+            create: {
+              workspaceId, type: "OUT", amount: d.amount, source: `Investor — ${c.investor.name}`, note: `${c.number} · লাভ, চক্র ${s.cycle}`,
+              date: d.date.at, dateHasTime: d.date.hasTime,
+            },
+          },
+        },
+      });
+      return t.id;
+    });
+    await recordActivity(gate.access, {
+      action: "CREATE", entity: "InvestorTxn", entityId: id, entityLabel: c.investor.name, summary: `Paid ৳${d.amount} profit to ${c.investor.name} (${c.number} #${s.cycle})`,
+    });
+    return done(slug);
+  } catch (e) {
+    return refused(e);
+  }
+}

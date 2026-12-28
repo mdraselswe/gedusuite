@@ -1,0 +1,68 @@
+/** Names for the figures on the investor screens and papers. One place, one wording. */
+export const LINE_LABEL: Record<string, string> = {
+  treasury: "ট্রেজারি",
+  withCourier: "কুরিয়ারের কাছে",
+  cashNotDeposited: "জমা হয়নি এমন নগদ",
+  customerDue: "গ্রাহকের কাছে পাওনা (কুরিয়ার চার্জ বাদে)",
+  stock: "স্টকের মাল, কেনা দামে",
+  stockComingBack: "ফেরত-পথে থাকা মাল",
+  prepaid: "অগ্রিম দেওয়া খরচ, যা সামনে কাটবে",
+  supplierDue: "সরবরাহকারীর বাকি",
+  partnerDue: "পার্টনারদের পকেটের পাওনা",
+  ownerSalaryDue: "মালিকের বকেয়া বেতন",
+  outsideParcels: "অন্যের পার্সেলের টাকা",
+  debts: "দেনা",
+  batchInvestors: "চালানের investor-দের অংশ",
+  exitDue: "বের হওয়া investor-দের পাওনা",
+  held: "আমানত, এখনো খাটছে না",
+  investorUndrawn: "investor-দের না-তোলা লাভ",
+  ownersUndrawn: "মালিকদের না-তোলা লাভ",
+};
+
+export const CAUSE_LABEL: Record<string, string> = {
+  runningOrders: "চলমান অর্ডার, এখনো লাভে ধরা হয়নি",
+  pendingOrders: "Pending অর্ডারের টাকা",
+  stock: "স্টকের হাতে করা সংশোধন ও গড় দামের ওঠানামা",
+  courierPayouts: "কুরিয়ার payout-এর গরমিল",
+  orderDrift: "পুরোনো অর্ডারের অমিল",
+  corrections: "ট্রেজারির গরমিল সংশোধন",
+};
+
+export const PROFIT_LINE_LABEL: Record<string, string> = {
+  orders: "শেষ হওয়া অর্ডারের লাভ",
+  badDebts: "অনাদায়ী অর্ডারের লস",
+  adSpend: "বুস্টিং ও বিজ্ঞাপন",
+  internalPurchases: "ভাড়া, বেতন, সরঞ্জামসহ ভেতরের খরচ",
+  miscExpense: "পার্টনারদের লেখা অন্য খরচ",
+  stockLoss: "নষ্ট, হারানো বা উপহারের মাল",
+  handWrittenExpense: "ট্রেজারিতে হাতে লেখা খরচ",
+  otherIncome: "অন্য আয়",
+  ownerCostsAddedBack: "মালিকের নিজের খরচ, পুলে ফেরত",
+  relatedPartyAddedBack: "আত্মীয়ের কাছে বাড়তি দাম, পুলে ফেরত",
+  ownerSalary: "মালিকের বেতন",
+  batchInvestors: "চালানের investor-দের অংশ",
+};
+
+export const TAG_LABEL: Record<string, string> = {
+  EXPENSE: "ব্যবসার খরচ",
+  OTHER_INCOME: "অন্য আয়",
+  OWNER_DRAW: "মালিকের তোলা",
+  CORRECTION: "গরমিল সংশোধন",
+  OWNER_SALARY: "মালিকের বেতন",
+  OWNER_COST: "মালিকের ব্যক্তিগত খরচ বা অবহেলার লস",
+  RELATED_PARTY: "মালিক বা আত্মীয়ের কাছ থেকে কেনা",
+};
+
+export const ACK_LABEL = {
+  NOT_SENT: "পাঠানো হয়নি",
+  WAITING: "উত্তরের অপেক্ষা",
+  ACCEPTED: "মেনে নিয়েছেন",
+  SILENT: "সময় পার, আপত্তি নেই",
+  DISPUTED: "আপত্তি আছে",
+} as const;
+export const ROUTE_LABEL = {
+  CASH: "একবারে নগদ",
+  INSTALMENTS: "ঠিক করা মূল্যে কিস্তিতে",
+  SELL_DOWN: "মাল বেচে ধাপে ধাপে",
+  TRANSFER: "অন্য কেউ অংশ কিনলেন",
+} as const;

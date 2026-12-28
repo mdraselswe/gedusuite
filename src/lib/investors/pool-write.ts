@@ -1,0 +1,318 @@
+import type { Prisma } from "@prisma/client";
+import { prisma } from "@/lib/prisma";
+import { treasuryBalance } from "@/lib/finance";
+import { ConcurrentWrite, runSerializable } from "@/lib/tx";
+import { round2 } from "@/lib/money";
+import { ZERO, fromPaisa, sumPaisa, toPaisa } from "./paisa";
+import { addDays } from "./contract-rules";
+import {
+  flows,
+  grossValuation,
+  openPool,
+  openQuestions,
+  poolAt,
+  poolSettingsOf,
+  profitUpTo,
+  readBooks,
+  reconcileNow,
+  valuationFacts,
+  type Books,
+  type HoldingsExtra,
+  type LoadedPool,
+  type PoolView,
+} from "./pool-data";
+import { valuationBlockers, valuationLines } from "./pool-valuation";
+import { PoolRefused, nextPeriod, type NextPeriod, type PoolChange } from "./pool-change";
+import { poolStamp } from "./owner-view";
+import { nextCycle, schedule, settle, type TermsRow } from "./settlement";
+import { extraHoldings } from "./extra-holdings";
+
+/**
+ * Writing to the pool: a new ratio period, or a closed cycle.
+ *
+ * Everything is worked out before the transaction, from figures that take
+ * dozens of reads, and the transaction then checks that nothing it was worked
+ * out from has moved. If it has, the person is asked to try again.
+ */
+
+/** What somebody confirmed with their own eyes on the day. */
+export type Checks = {
+  stockCounted: boolean;
+  /** Variants whose count on the shelf wasn't the one shown. */
+  countedDifferently: { id: string; counted: number }[];
+  treasuryCounted: number | null;
+};
+
+export type PoolNowData = {
+  workspaceId: string;
+  books: Books;
+  view: PoolView | null;
+  extra: HoldingsExtra;
+  stamp: string;
+};
+
+export async function readPoolNow(workspaceId: string): Promise<PoolNowData> {
+  const stamp = await prisma.$transaction((tx) => poolStamp(tx, workspaceId));
+  const pool = await openPool(workspaceId);
+  const [books, extra] = await Promise.all([readBooks(workspaceId, pool), extraHoldings(workspaceId)]);
+  const view = pool ? await poolAt(books, pool, books.today) : null;
+  return { workspaceId, books, view, extra, stamp };
+}
+
+/** Everything standing in the way of using today's figures. Empty means go. */
+export async function problemsNow(now: PoolNowData, checks: Checks | null): Promise<{ key: string; message: string; items?: string[] }[]> {
+  const facts = await valuationFacts(now.books);
+  const gross = valuationLines(grossValuation(now.books, now.extra)).total;
+  const shelf = new Map(facts.shelf.map((s) => [s.id, s]));
+  const wrong = (checks?.countedDifferently ?? []).filter((c) => (shelf.get(c.id)?.count ?? 0) !== c.counted);
+  const out: { key: string; message: string; items?: string[] }[] = valuationBlockers({
+    pendingOrders: facts.pendingOrders,
+    negativeStock: facts.negativeStock,
+    noCost: facts.noCost,
+    stockCountMatches: checks ? checks.stockCounted && wrong.length === 0 : true,
+    treasuryMatches: checks ? checks.treasuryCounted !== null && round2(checks.treasuryCounted) === now.books.treasury : true,
+    ownersCapital: now.view ? now.view.standing.owners.capital : gross,
+  });
+  if (now.view) out.push(...ledgerProblems(now.view, now.extra));
+  return out;
+}
+
+/** What stops a cycle being closed or a ratio being changed in a running pool. */
+export function ledgerProblems(view: PoolView, extra: HoldingsExtra): { key: string; message: string; items?: string[] }[] {
+  const q = openQuestions(view);
+  const out: { key: string; message: string; items?: string[] }[] = [];
+  if (q.untagged.length) {
+    out.push({
+      key: "untagged", message: "এই ট্রেজারি এন্ট্রিগুলোর ধরন বাছা হয়নি:",
+      items: q.untagged.map((e) => `${e.day} · ${e.source} · ${e.amount.toFixed(2)}`),
+    });
+  }
+  if (q.needsDate.length) {
+    out.push({ key: "needsDate", message: `${q.needsDate.length}টি অর্ডার কবে ডেলিভারি হয়েছে জানা নেই, তারিখ দিন।` });
+  }
+  if (q.nobodyPaid.count) {
+    out.push({
+      key: "nobodyPaid",
+      message: `${q.nobodyPaid.count}টি কেনা বা খরচে (${q.nobodyPaid.amount.toFixed(2)}) টাকা কে দিলেন লেখা নেই। উৎস ঠিক করুন।`,
+    });
+  }
+  const over = [...view.standing.contracts].filter(([, c]) => c.overLoss);
+  if (over.length) {
+    out.push({ key: "overLoss", message: "একজন অংশীদারের লস তাঁর মূলধনের চেয়ে বেশি হয়ে গেছে। আগে সবাই বসে সিদ্ধান্ত নিন।" });
+  }
+  const r = reconcileNow(view, extra);
+  if (!r.matches && out.length === 0) {
+    out.push({
+      key: "mismatch",
+      message: `খাতার হিসাবে থাকার কথা ${fromPaisa(r.ledger).toFixed(2)}, আছে ${fromPaisa(r.actual).toFixed(2)}। ` +
+        `${fromPaisa(r.unexplained).toFixed(2)} টাকার কারণ জানা যায়নি।`,
+    });
+  }
+  return out;
+}
+
+function refuseIf(problems: { message: string; items?: string[] }[]) {
+  if (problems.length) {
+    throw new PoolRefused(problems.map((p) => p.message + (p.items?.length ? ` ${p.items.slice(0, 5).join("; ")}` : "")).join("\n"));
+  }
+}
+
+const dec = (v: bigint) => fromPaisa(v);
+
+/** The transaction every pool write runs in: nothing may have moved since it was read. */
+export async function poolTx<T>(now: PoolNowData, work: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+  return runSerializable(async (tx) => {
+    if ((await poolStamp(tx, now.workspaceId)) !== now.stamp) throw new ConcurrentWrite();
+    if (round2(await treasuryBalance(now.workspaceId, tx)) !== round2(now.books.treasury)) throw new ConcurrentWrite();
+    return work(tx);
+  });
+}
+
+export type PeriodWrite = { now: PoolNowData; next: NextPeriod; pool: LoadedPool | null; reason: string; checks: Checks };
+
+/** Work out the next ratio period, or throw with every reason it can't be. */
+export async function planPeriod(
+  workspaceId: string,
+  checks: Checks,
+  reason: string,
+  changes: (now: PoolNowData) => PoolChange[] | Promise<PoolChange[]>,
+): Promise<PeriodWrite> {
+  const now = await readPoolNow(workspaceId);
+  refuseIf(await problemsNow(now, checks));
+  const list = await changes(now);
+  const view = now.view;
+  const gross = valuationLines(grossValuation(now.books, now.extra)).total;
+  const next = view
+    ? nextPeriod({ standing: view.standing, parts: view.parts, ownersCapital: view.eras[view.eras.length - 1].ownersCapital, money: view.money }, list)
+    : nextPeriod(
+        {
+          standing: {
+            profit: ZERO, contracts: new Map(), capital: gross, assets: gross,
+            owners: { entitled: ZERO, undrawn: ZERO, capital: gross, value: gross },
+          },
+          parts: [], ownersCapital: gross, money: [],
+        },
+        list,
+      );
+  return { now, next, pool: view?.pool ?? null, reason, checks };
+}
+
+/** Write the period. Opens the pool if this is its first. Returns the period's id. */
+export async function writePeriod(tx: Prisma.TransactionClient, w: PeriodWrite): Promise<{ poolId: string; periodId: string }> {
+  const { now, next, workspaceId } = { ...w, workspaceId: w.now.workspaceId };
+  const today = now.books.today;
+  const input = grossValuation(now.books, now.extra);
+  if (now.view) {
+    input.investorUndrawn = fromPaisa(sumPaisa([...now.view.standing.contracts.values()].map((c) => c.undrawn)));
+    input.ownersUndrawn = fromPaisa(now.view.standing.owners.undrawn);
+  }
+  const { lines, total } = valuationLines(input);
+  const valuation = {
+    day: today,
+    lines: lines.map((l) => ({ key: l.key, amount: fromPaisa(l.amount) })),
+    checks: { stockCounted: w.checks.stockCounted, treasuryCounted: w.checks.treasuryCounted },
+    flows: flows(now.books),
+    claimBps: next.claimBps,
+    ratesEased: next.ratesEased,
+  };
+
+  let poolId = w.pool?.id;
+  let seq = 1;
+  if (!poolId) {
+    const ws = await tx.workspace.findUniqueOrThrow({ where: { id: workspaceId }, select: { poolSettings: true } });
+    const s = poolSettingsOf(ws.poolSettings);
+    // Judged with the limit the pool will run on, not the default.
+    const before = await profitUpTo({ ...now.books, pool: { ...s, startDay: today } as never }, today);
+    const pool = await tx.investmentPool.create({
+      data: { workspaceId, openKey: workspaceId, startDay: today, ...s, profitBefore: dec(before.accrued) },
+    });
+    poolId = pool.id;
+  } else {
+    const last = w.pool!.periods[w.pool!.periods.length - 1];
+    seq = last.seq + 1;
+    await tx.poolPeriod.update({ where: { id: last.id }, data: { toDay: today } });
+  }
+  const period = await tx.poolPeriod.create({
+    data: {
+      workspaceId, poolId, seq, fromDay: addDays(today, 1), reason: w.reason,
+      ownersCapital: dec(next.ownersCapital),
+      ownersBase: dec(now.view ? now.view.owners.capital : next.ownersCapital),
+      ownersTaken: dec(now.view ? now.view.owners.taken : ZERO),
+      valuation, valuationTotal: dec(total),
+      shares: {
+        create: next.shares.map((s) => ({
+          workspaceId, contractId: s.contractId, capital: dec(s.capital),
+          rateOfTotal: s.rate.of === "TOTAL", rateBps: s.rate.bps,
+          base: dec(s.base), taken: dec(s.taken), finalised: dec(s.finalised), keepNum: dec(s.keepNum), keepDen: dec(s.keepDen),
+        })),
+      },
+    },
+  });
+  return { poolId, periodId: period.id };
+}
+
+/** The cash a pool write may spend: the till less everything held or owed to investors who left. */
+export async function assertCash(tx: Prisma.TransactionClient, now: PoolNowData, need: number, ownDue = 0) {
+  const input = grossValuation(now.books, now.extra);
+  const free = round2(now.books.treasury - (input.held ?? 0) - Math.max(0, round2((input.exitDue ?? 0) - ownDue)));
+  if (free < need) {
+    throw new PoolRefused(
+      `দেওয়ার মতো নগদ নেই: আমানত ও আগের পাওনা বাদে আছে ${free.toFixed(2)}, লাগবে ${need.toFixed(2)}। টাকাটা পাওনা হিসেবে থাকবে।`,
+    );
+  }
+}
+
+// ── Cycles ──────────────────────────────────────────────────────────
+
+export type ContractForCycle = Prisma.InvestmentContractGetPayload<{ include: { terms: true; settlements: true } }>;
+
+export async function contractForCycle(workspaceId: string, contractId: string): Promise<ContractForCycle | null> {
+  return prisma.investmentContract.findFirst({
+    where: { id: contractId, workspaceId },
+    include: { terms: { orderBy: { createdAt: "asc" } }, settlements: { orderBy: { cycle: "asc" } } },
+  });
+}
+
+export function dueCycle(c: ContractForCycle, today: string) {
+  const last = c.settlements[c.settlements.length - 1] ?? null;
+  const next = nextCycle(c, c.terms as TermsRow[], last?.asOfDay ?? null);
+  return { last, next, late: !!next && next.day < today };
+}
+
+/** Everything a statement says, worked out as of a day. Nothing is written. */
+export function cycleFigures(view: PoolView, today: PoolView, c: ContractForCycle, opts: { payoutDay: boolean; terms: TermsRow }) {
+  const at = view.standing.contracts.get(c.id);
+  if (!at) throw new PoolRefused("এই চুক্তি পুলে নেই");
+  const last = c.settlements[c.settlements.length - 1] ?? null;
+  const previous = last ? toPaisa(last.entitled.toString()) : ZERO;
+  const eras = view.eras.map((e, i) => ({ e, i })).filter(({ e }) => e.parts.some((p) => p.contractId === c.id));
+  const poolProfit = sumPaisa(eras.map(({ e }) => e.profit));
+  const now = today.standing.contracts.get(c.id)!;
+  const s = settle({
+    total: at.total, previousTotal: previous, undrawn: at.undrawn, undrawnNow: now.undrawn,
+    mode: opts.terms.payoutMode, isPayoutDay: opts.payoutDay,
+  });
+  const money = view.money.find((m) => m.contractId === c.id)!;
+  const snapshot = {
+    payable: fromPaisa(s.payable),
+    periods: eras.map(({ e, i }) => {
+      const part = e.parts.find((p) => p.contractId === c.id)!;
+      const total = sumPaisa(e.parts.map((p) => p.capital)) + e.ownersCapital;
+      const p = view.periods[i];
+      return {
+        from: p.row.fromDay, to: p.row.toDay && p.row.toDay < view.asOf ? p.row.toDay : view.asOf,
+        capital: fromPaisa(part.capital), totalCapital: fromPaisa(total),
+        rateBps: part.rate.bps, rateOf: part.rate.of,
+        profit: fromPaisa(e.profit),
+        lines: p.profit.lines.map((l) => ({ key: l.key, amount: fromPaisa(l.amount) })),
+        orders: p.profit.orders.map((o) => ({ id: o.id, profit: fromPaisa(o.profit), state: o.state })),
+        runningOrders: p.profit.runningOrders,
+      };
+    }),
+    capital: fromPaisa(at.capital), undrawn: fromPaisa(at.undrawn),
+  };
+  return {
+    poolProfit, poolProfitChange: poolProfit - (last ? toPaisa(last.poolProfit.toString()) : ZERO),
+    entitled: at.total, previousEntitled: previous, ...s,
+    taken: money.taken + (money.finalised ?? ZERO), value: at.value, snapshot,
+  };
+}
+
+export async function writeCycle(
+  tx: Prisma.TransactionClient,
+  c: ContractForCycle,
+  day: string,
+  f: ReturnType<typeof cycleFigures>,
+  meta: { payoutDay: boolean; mode: TermsRow["payoutMode"]; userId: string },
+) {
+  const cycle = (c.settlements[c.settlements.length - 1]?.cycle ?? 0) + 1;
+  return tx.investmentSettlement.create({
+    data: {
+      workspaceId: c.workspaceId, contractId: c.id, cycle, asOfDay: day,
+      poolProfit: dec(f.poolProfit), poolProfitChange: dec(f.poolProfitChange),
+      entitled: dec(f.entitled), previousEntitled: dec(f.previousEntitled),
+      refilled: dec(f.refilled), profitPart: dec(f.profit), lossPart: dec(f.loss),
+      taken: dec(f.taken), due: dec(f.due), payoutMode: meta.mode, isPayoutDay: meta.payoutDay,
+      value: dec(f.value), snapshot: f.snapshot, createdById: meta.userId,
+    },
+  });
+}
+
+/**
+ * Close the books on one contract today, between two cycles.
+ *
+ * Taking money out settles part of the result for good, so what it was has to
+ * be on record first. Cycles that are already due must be closed before it.
+ */
+export function interimCycle(now: PoolNowData, c: ContractForCycle) {
+  const view = now.view!;
+  const { next, last, late } = dueCycle(c, now.books.today);
+  if (late) throw new PoolRefused(`আগে ${next!.day} তারিখের হিসাব বন্ধ করুন`);
+  const terms = next?.terms ?? (c.terms[c.terms.length - 1] as TermsRow);
+  // Settled today already and nothing has moved: the same figures again say nothing.
+  const f = cycleFigures(view, view, c, { payoutDay: true, terms });
+  const needed = !last || last.asOfDay !== now.books.today || f.entitled !== toPaisa(last.entitled.toString());
+  return { figures: f, terms, needed };
+}
+
+export { schedule };

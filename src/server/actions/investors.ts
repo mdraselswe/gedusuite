@@ -25,6 +25,7 @@ import {
   type TermSettings,
 } from "@/lib/investors/contract-rules";
 import { toPaisa } from "@/lib/investors/paisa";
+import { shareAsSigned } from "@/lib/investors/pool-now";
 
 const text = (max: number) => z.string().trim().max(max).optional().or(z.literal(""));
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "তারিখ দিন");
@@ -191,6 +192,8 @@ const ContractSchema = TermsSchema.extend({
   termDays: z.coerce.number().int().min(7).max(3660),
   investorWorks: checkboxField.default(false),
   extraTerms: text(2000),
+  /** The contract whose part this one takes over: a buyer's, or a renewal. */
+  replacesId: text(40),
 });
 
 const termsOf = (d: z.infer<typeof TermsSchema>): TermSettings => ({
@@ -227,7 +230,11 @@ export async function saveContract(slug: string, id: string | null, form: FormDa
     profitShareOfOwnBps: d.kind === "MUSHARAKA" ? null : bps,
     profitShareOfTotalBps: d.kind === "MUSHARAKA" ? bps : null,
     extraTerms: d.extraTerms || null,
+    replacesId: d.replacesId || null,
   };
+  if (d.replacesId && !(await prisma.investmentContract.count({ where: { id: d.replacesId, workspaceId, status: "ACTIVE" } }))) {
+    return { ok: false, error: "যাঁর অংশ নেওয়া হবে তাঁর চালু চুক্তি বাছুন", field: "replacesId" };
+  }
   try {
     const saved = await runSerializable(async (tx) => {
       const investor = await tx.investor.findFirst({ where: { id: d.investorId, workspaceId }, select: { id: true, name: true, diedDay: true } });
@@ -346,6 +353,9 @@ export async function signContract(slug: string, id: string, form: FormData): Pr
   if (!parsed.success) return failed(parsed.error);
   const d = parsed.data;
   if (d.signedDay > dhakaToday()) return { ok: false, error: "সামনের তারিখ দেওয়া যায় না", field: "signedDay" };
+  // Their share of the business as signed: what the ratio on the day their
+  // money goes to work is held against (৩.১৬).
+  const signedShareBps = await shareAsSigned(workspaceId, id);
   try {
     const row = await runSerializable(async (tx) => {
       const c = await tx.investmentContract.findFirst({ where: { id, workspaceId } });
@@ -358,7 +368,9 @@ export async function signContract(slug: string, id: string, form: FormData): Pr
         },
         update: { status: "SIGNED", signedDay: d.signedDay, signedPlace: d.signedPlace, witnesses: d.witnesses, scanUrl: d.scanUrl || null },
       });
-      return tx.investmentContract.update({ where: { id }, data: { status: "SIGNED" } });
+      return tx.investmentContract.update({
+        where: { id }, data: { status: "SIGNED", signedShareBps: c.signedShareBps ?? signedShareBps },
+      });
     });
     if (!row) return { ok: false, error: "এই চুক্তি সইয়ের অবস্থায় নেই" };
     await recordActivity(gate.access, {
