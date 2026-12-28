@@ -21,6 +21,7 @@ import {
   Globe,
   CreditCard,
   LifeBuoy,
+  HandCoins,
 } from "lucide-react";
 import { requireMembership } from "@/lib/session";
 import { prisma } from "@/lib/prisma";
@@ -96,7 +97,7 @@ async function WorkspaceChrome({
   // concurrently, and reuse getUserPrefs (React cache()) so the root layout's
   // identical user-prefs query isn't fetched twice per request.
   const [workspace, dbUser, unread] = await Promise.all([
-    prisma.workspace.findUnique({ where: { slug }, select: { name: true, logoUrl: true } }),
+    prisma.workspace.findUnique({ where: { slug }, select: { name: true, logoUrl: true, investorsEnabled: true } }),
     getUserPrefs(user.id),
     prisma.notification.count({
       where: { workspaceId: membership.workspaceId, read: false },
@@ -177,6 +178,15 @@ async function WorkspaceChrome({
       icon: <Wallet className="size-4" />,
       color: "amber",
       show: can(role, "treasury", "view"),
+    }),
+    navItem({
+      href: `/${slug}/investors`,
+      label: "Investor",
+      icon: <HandCoins className="size-4" />,
+      color: "indigo",
+      // An owner sees it before it is turned on, because that is where it is
+      // turned on; everybody else only once there is something there.
+      show: can(role, "investors", workspace.investorsEnabled ? "view" : "full"),
     }),
     navItem({
       href: `/${slug}/boosting`,

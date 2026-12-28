@@ -1,0 +1,489 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { z } from "zod";
+import { prisma } from "@/lib/prisma";
+import { requireAccess } from "@/lib/authz";
+import { failed, checkboxField } from "@/lib/form";
+import { recordActivity } from "@/lib/activity";
+import { dhakaDateField } from "@/lib/date-field";
+import { dhakaDayKey, dhakaToday } from "@/lib/dhaka-time";
+import { runSerializable } from "@/lib/tx";
+import { encrypt } from "@/lib/crypto";
+import { round2 } from "@/lib/money";
+import { investorGate, refused, heldIn, assertFreeCash, type InvestorResult } from "@/lib/investors/gate";
+import { SWITCHES, switchProblem, type Switch } from "@/lib/investors/switches";
+import { switchState } from "@/lib/investors/switch-state";
+import { CONTRACT_KIND_INFO } from "@/lib/investors/contract-kinds";
+import { poolSettingsOf } from "@/lib/investors/pool-data";
+import {
+  DEFAULT_TERMS,
+  addDays,
+  validateContract,
+  validateTerms,
+  type InvestmentKind,
+  type TermSettings,
+} from "@/lib/investors/contract-rules";
+import { toPaisa } from "@/lib/investors/paisa";
+
+const text = (max: number) => z.string().trim().max(max).optional().or(z.literal(""));
+const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "তারিখ দিন");
+const get = (f: FormData) => Object.fromEntries([...f.entries()].filter(([, v]) => typeof v === "string"));
+const refresh = (slug: string) => revalidatePath(`/${slug}/investors`, "layout");
+
+// ── Switches and settings ───────────────────────────────────────────
+
+export async function setInvestorSwitch(slug: string, which: Switch, on: boolean): Promise<InvestorResult> {
+  const gate = await requireAccess(slug, "investors", "full");
+  if (!gate.ok) return gate;
+  if (!SWITCHES.includes(which)) return { ok: false, error: "Unknown switch" };
+  const workspaceId = gate.access.workspaceId;
+  const problem = switchProblem(which, on, await switchState(workspaceId));
+  if (problem) return { ok: false, error: problem };
+  await prisma.workspace.update({ where: { id: workspaceId }, data: { [which]: on } });
+  await recordActivity(gate.access, {
+    action: "UPDATE", entity: "Workspace", entityId: workspaceId,
+    summary: `${which} turned ${on ? "on" : "off"}`,
+  });
+  revalidatePath(`/${slug}`, "layout");
+  return { ok: true };
+}
+
+const SettingsSchema = z.object({
+  investorCode: z.string().trim().toUpperCase().regex(/^[A-Z0-9]{2,8}$/, "২ থেকে ৮টি ইংরেজি অক্ষর বা সংখ্যা দিন"),
+  badDebtDays: z.coerce.number().int().min(15, "১৫ থেকে ৩৬৫ দিন").max(365, "১৫ থেকে ৩৬৫ দিন"),
+  ownerSalaryMonthly: z.coerce.number().min(0).max(9_999_999),
+  equipmentSpreadMin: z.coerce.number().min(0).max(9_999_999),
+  equipmentSpreadMonths: z.coerce.number().int().min(6, "৬ থেকে ৬০ মাস").max(60, "৬ থেকে ৬০ মাস"),
+});
+
+export async function saveInvestorSettings(slug: string, form: FormData): Promise<InvestorResult> {
+  const gate = await requireAccess(slug, "investors", "full");
+  if (!gate.ok) return gate;
+  const parsed = SettingsSchema.safeParse(get(form));
+  if (!parsed.success) return failed(parsed.error);
+  const workspaceId = gate.access.workspaceId;
+  const { investorCode, ...pool } = parsed.data;
+  const ws = await prisma.workspace.findUniqueOrThrow({ where: { id: workspaceId }, select: { poolSettings: true } });
+  // Everyone in the pool agreed to these numbers, and a document already
+  // prepared quotes them.
+  const locked = await prisma.investmentContract.count({
+    where: { workspaceId, status: { in: ["READY", "SIGNED", "ACTIVE", "EXITING"] } },
+  });
+  if (locked && JSON.stringify(poolSettingsOf(ws.poolSettings)) !== JSON.stringify(pool)) {
+    return { ok: false, error: "চালু বা সই হওয়া চুক্তি থাকা অবস্থায় পুলের এই নিয়মগুলো বদলানো যায় না" };
+  }
+  await prisma.workspace.update({ where: { id: workspaceId }, data: { investorCode, poolSettings: pool } });
+  await recordActivity(gate.access, {
+    action: "UPDATE", entity: "Workspace", entityId: workspaceId, summary: "Investor settings changed",
+  });
+  refresh(slug);
+  return { ok: true };
+}
+
+// ── Investors ───────────────────────────────────────────────────────
+
+const InvestorSchema = z.object({
+  name: z.string().trim().min(1, "নাম দিন").max(120),
+  phone: text(40),
+  statementTo: text(120),
+  nomineeName: text(120),
+  nomineeRelation: text(60),
+  notes: text(500),
+  fatherName: text(120),
+  address: text(300),
+  nationalId: text(40),
+});
+
+export async function saveInvestor(slug: string, id: string | null, form: FormData): Promise<InvestorResult> {
+  const gate = await investorGate(slug, "full");
+  if (!gate.ok) return gate;
+  const parsed = InvestorSchema.safeParse(get(form));
+  if (!parsed.success) return failed(parsed.error);
+  const { fatherName, address, nationalId, ...rest } = parsed.data;
+  const isNew = !id;
+  const secret = (v?: string) => (v ? encrypt(v) : null);
+  const data = {
+    ...Object.fromEntries(Object.entries(rest).map(([k, v]) => [k, v || null])),
+    name: rest.name,
+    fatherNameEnc: secret(fatherName),
+    addressEnc: secret(address),
+    nationalIdEnc: secret(nationalId),
+  };
+  if (id) {
+    const done = await prisma.investor.updateMany({ where: { id, workspaceId: gate.workspaceId }, data });
+    if (!done.count) return { ok: false, error: "Investor পাওয়া যায়নি" };
+  } else {
+    id = (await prisma.investor.create({ data: { ...data, workspaceId: gate.workspaceId } })).id;
+  }
+  // The name only: who changed an ID number matters, the number doesn't.
+  await recordActivity(gate.access, {
+    action: isNew ? "CREATE" : "UPDATE", entity: "Investor", entityId: id, entityLabel: rest.name,
+    summary: `Investor ${rest.name} saved`,
+  });
+  refresh(slug);
+  return { ok: true, id };
+}
+
+export async function deleteInvestor(slug: string, id: string): Promise<InvestorResult> {
+  const gate = await investorGate(slug, "full");
+  if (!gate.ok) return gate;
+  const row = await prisma.investor.findFirst({
+    where: { id, workspaceId: gate.workspaceId },
+    select: { name: true, _count: { select: { contracts: true, txns: true } } },
+  });
+  if (!row) return { ok: false, error: "Investor পাওয়া যায়নি" };
+  if (row._count.contracts || row._count.txns) {
+    return { ok: false, error: "যাঁর নামে চুক্তি বা লেনদেন আছে, তাঁকে মোছা যায় না" };
+  }
+  await prisma.investor.delete({ where: { id } });
+  await recordActivity(gate.access, {
+    action: "DELETE", entity: "Investor", entityId: id, entityLabel: row.name, summary: `Investor ${row.name} deleted`,
+  });
+  refresh(slug);
+  return { ok: true };
+}
+
+/** Personal details only, six years after the last contract closed. The money stays. */
+export async function erasePersonalDetails(slug: string, id: string): Promise<InvestorResult> {
+  const gate = await investorGate(slug, "full");
+  if (!gate.ok) return gate;
+  const row = await prisma.investor.findFirst({
+    where: { id, workspaceId: gate.workspaceId },
+    include: { contracts: { select: { status: true, closedDay: true } } },
+  });
+  if (!row) return { ok: false, error: "Investor পাওয়া যায়নি" };
+  const cutoff = addDays(dhakaToday(), -6 * 365);
+  if (row.contracts.some((c) => c.status !== "CANCELLED" && (!c.closedDay || c.closedDay > cutoff))) {
+    return { ok: false, error: "শেষ চুক্তি বন্ধের ৬ বছর পর ব্যক্তিগত তথ্য মোছা যায়" };
+  }
+  await prisma.investor.update({
+    where: { id },
+    data: { fatherNameEnc: null, addressEnc: null, nationalIdEnc: null, phone: null, statementTo: null, nomineeName: null, nomineeRelation: null },
+  });
+  await recordActivity(gate.access, {
+    action: "UPDATE", entity: "Investor", entityId: id, entityLabel: row.name, summary: "Personal details erased",
+  });
+  refresh(slug);
+  return { ok: true };
+}
+
+// ── Contracts ───────────────────────────────────────────────────────
+
+const TermsSchema = z.object({
+  settlementEveryDays: z.coerce.number().default(DEFAULT_TERMS.settlementEveryDays),
+  payoutMode: z.enum(["PAY_EACH", "ACCUMULATE", "REINVEST"]).default("PAY_EACH"),
+  payoutEveryDays: z.coerce.number().default(DEFAULT_TERMS.payoutEveryDays),
+  lockInDays: z.coerce.number().default(DEFAULT_TERMS.lockInDays),
+  exitNoticeDays: z.coerce.number().default(DEFAULT_TERMS.exitNoticeDays),
+  exitPayWithinDays: z.coerce.number().default(DEFAULT_TERMS.exitPayWithinDays),
+  exitRoute: z.enum(["CASH_OR_SELL", "FIXED_INSTALMENTS"]).default("CASH_OR_SELL"),
+  shareToleranceBps: z.coerce.number().default(DEFAULT_TERMS.shareToleranceBps),
+  disputeDays: z.coerce.number().default(DEFAULT_TERMS.disputeDays),
+});
+
+const ContractSchema = TermsSchema.extend({
+  investorId: z.string().min(1),
+  kind: z.enum(["POOL_MUDARABA", "MUSHARAKA", "BATCH_MUDARABA"]),
+  capital: z.coerce.number().positive("টাকার অঙ্ক দিন").max(9_999_999_999),
+  /** Typed as a percentage, kept as basis points. */
+  ratePercent: z.coerce.number().min(0).max(100),
+  termDays: z.coerce.number().int().min(7).max(3660),
+  investorWorks: checkboxField.default(false),
+  extraTerms: text(2000),
+});
+
+const termsOf = (d: z.infer<typeof TermsSchema>): TermSettings => ({
+  settlementEveryDays: d.settlementEveryDays, payoutMode: d.payoutMode, payoutEveryDays: d.payoutEveryDays,
+  lockInDays: d.lockInDays, exitNoticeDays: d.exitNoticeDays, exitPayWithinDays: d.exitPayWithinDays,
+  exitRoute: d.exitRoute, shareToleranceBps: d.shareToleranceBps, disputeDays: d.disputeDays,
+});
+
+export async function saveContract(slug: string, id: string | null, form: FormData): Promise<InvestorResult> {
+  const gate = await investorGate(slug, "full");
+  if (!gate.ok) return gate;
+  const { workspaceId } = gate;
+  const parsed = ContractSchema.safeParse(get(form));
+  if (!parsed.success) return failed(parsed.error);
+  const d = parsed.data;
+  if (!CONTRACT_KIND_INFO[d.kind].ready) {
+    return { ok: false, error: `${CONTRACT_KIND_INFO[d.kind].label} এখনো তৈরি হয়নি`, field: "kind" };
+  }
+  const bps = Math.round(d.ratePercent * 100);
+  const terms = termsOf(d);
+  const start = dhakaToday();
+  const broken = validateContract({
+    kind: d.kind as InvestmentKind,
+    capital: toPaisa(d.capital),
+    profitShareOfOwnBps: d.kind === "MUSHARAKA" ? null : bps,
+    profitShareOfTotalBps: d.kind === "MUSHARAKA" ? bps : null,
+    investorWorks: d.investorWorks,
+    startDay: start, endDay: addDays(start, d.termDays), terms,
+  })[0];
+  if (broken) return { ok: false, error: broken.message, field: broken.field };
+
+  const data = {
+    kind: d.kind, capital: d.capital, termDays: d.termDays, investorWorks: d.investorWorks,
+    profitShareOfOwnBps: d.kind === "MUSHARAKA" ? null : bps,
+    profitShareOfTotalBps: d.kind === "MUSHARAKA" ? bps : null,
+    extraTerms: d.extraTerms || null,
+  };
+  try {
+    const saved = await runSerializable(async (tx) => {
+      const investor = await tx.investor.findFirst({ where: { id: d.investorId, workspaceId }, select: { id: true, name: true, diedDay: true } });
+      if (!investor) return null;
+      if (id) {
+        const old = await tx.investmentContract.findFirst({ where: { id, workspaceId }, select: { status: true, investorId: true } });
+        if (!old || old.investorId !== investor.id) return null;
+        if (old.status !== "DRAFT") return "locked" as const;
+        const row = await tx.investmentContract.update({ where: { id }, data });
+        await tx.contractTerms.updateMany({ where: { contractId: id, effectiveDay: null }, data: terms });
+        return { row, investor };
+      }
+      const ws = await tx.workspace.findUniqueOrThrow({ where: { id: workspaceId }, select: { investorCode: true } });
+      if (!ws.investorCode) return "code" as const;
+      const year = Number(start.slice(0, 4));
+      const last = await tx.investmentContract.aggregate({ where: { workspaceId, year }, _max: { serial: true } });
+      const serial = (last._max.serial ?? 0) + 1;
+      const row = await tx.investmentContract.create({
+        data: {
+          ...data, workspaceId, investorId: investor.id, year, serial,
+          number: `${ws.investorCode}-INV-${year}-${String(serial).padStart(3, "0")}`,
+          terms: { create: { workspaceId, ...terms } },
+        },
+      });
+      return { row, investor };
+    });
+    if (saved === null) return { ok: false, error: "Investor বা চুক্তি পাওয়া যায়নি" };
+    if (saved === "code") return { ok: false, error: "আগে সেটিংয়ে ব্যবসার কোড দিন" };
+    if (saved === "locked") {
+      return { ok: false, error: "সইয়ের জন্য তৈরি বা চালু চুক্তির শর্ত এভাবে বদলানো যায় না" };
+    }
+    await recordActivity(gate.access, {
+      action: id ? "UPDATE" : "CREATE", entity: "InvestmentContract", entityId: saved.row.id, entityLabel: saved.row.number,
+      summary: `${saved.row.number} for ${saved.investor.name} — ৳${d.capital}, ${d.ratePercent}%`,
+    });
+    refresh(slug);
+    return { ok: true, id: saved.row.id };
+  } catch (e) {
+    return refused(e);
+  }
+}
+
+export async function cancelContract(slug: string, id: string): Promise<InvestorResult> {
+  const gate = await investorGate(slug, "full");
+  if (!gate.ok) return gate;
+  try {
+    const row = await runSerializable(async (tx) => {
+      const c = await tx.investmentContract.findFirst({ where: { id, workspaceId: gate.workspaceId } });
+      if (!c) return null;
+      if (!["DRAFT", "READY", "SIGNED"].includes(c.status)) return "live" as const;
+      if ((await heldIn(tx, gate.workspaceId, id)) > 0) return "held" as const;
+      return tx.investmentContract.update({ where: { id }, data: { status: "CANCELLED", closedDay: dhakaToday() } });
+    });
+    if (!row) return { ok: false, error: "চুক্তি পাওয়া যায়নি" };
+    if (row === "live") return { ok: false, error: "চালু চুক্তি বাতিল করা যায় না, বের হওয়ার নিয়মে শেষ করুন" };
+    if (row === "held") return { ok: false, error: "আগে আমানতের টাকা ফেরত দিন" };
+    await recordActivity(gate.access, {
+      action: "UPDATE", entity: "InvestmentContract", entityId: id, entityLabel: row.number, summary: `${row.number} cancelled`,
+    });
+    refresh(slug);
+    return { ok: true };
+  } catch (e) {
+    return refused(e);
+  }
+}
+
+const ChangeSchema = TermsSchema.extend({ consent: z.string().trim().min(5, "কে, কবে, কীভাবে সম্মতি দিলেন লিখুন").max(500) });
+
+/** New terms from the next cycle. The old row stays, so closed cycles keep their dates. */
+export async function changeTerms(slug: string, contractId: string, form: FormData): Promise<InvestorResult> {
+  const gate = await investorGate(slug, "full");
+  if (!gate.ok) return gate;
+  const parsed = ChangeSchema.safeParse(get(form));
+  if (!parsed.success) return failed(parsed.error);
+  const { consent, ...rest } = parsed.data;
+  const next = termsOf(rest);
+  const broken = validateTerms(next)[0];
+  if (broken) return { ok: false, error: broken.message, field: broken.field };
+  const c = await prisma.investmentContract.findFirst({
+    where: { id: contractId, workspaceId: gate.workspaceId },
+    include: { terms: { orderBy: { createdAt: "asc" } }, settlements: { orderBy: { cycle: "desc" }, take: 1 } },
+  });
+  if (!c || c.status !== "ACTIVE") return { ok: false, error: "শুধু চালু চুক্তির শর্ত বদলানো যায়" };
+  const { nextCycle } = await import("@/lib/investors/settlement");
+  const effectiveDay = nextCycle(c, c.terms, c.settlements[0]?.asOfDay ?? null)?.day ?? null;
+  if (!effectiveDay) return { ok: false, error: "এই চুক্তির আর কোনো চক্র বাকি নেই" };
+  await prisma.contractTerms.create({
+    data: {
+      ...next,
+      // Fixed for the life of the contract (৩.১৫).
+      shareToleranceBps: c.terms[0].shareToleranceBps,
+      workspaceId: gate.workspaceId, contractId, effectiveDay, consent,
+    },
+  });
+  await recordActivity(gate.access, {
+    action: "UPDATE", entity: "InvestmentContract", entityId: contractId, entityLabel: c.number,
+    summary: `${c.number}: new terms after ${effectiveDay}`,
+  });
+  refresh(slug);
+  return { ok: true };
+}
+
+const SignSchema = z.object({
+  signedDay: day,
+  signedPlace: z.string().trim().min(1, "কোথায় সই হলো লিখুন").max(120),
+  witnesses: z.string().trim().min(1, "সাক্ষীদের নাম লিখুন").max(300),
+  scanUrl: z.string().trim().url("লিংকটি ঠিক নয়").max(500).optional().or(z.literal("")),
+});
+
+/** Both sides have signed the paper: who, where and when, copied in. */
+export async function signContract(slug: string, id: string, form: FormData): Promise<InvestorResult> {
+  const gate = await investorGate(slug, "full");
+  if (!gate.ok) return gate;
+  const { workspaceId } = gate;
+  const parsed = SignSchema.safeParse(get(form));
+  if (!parsed.success) return failed(parsed.error);
+  const d = parsed.data;
+  if (d.signedDay > dhakaToday()) return { ok: false, error: "সামনের তারিখ দেওয়া যায় না", field: "signedDay" };
+  try {
+    const row = await runSerializable(async (tx) => {
+      const c = await tx.investmentContract.findFirst({ where: { id, workspaceId } });
+      if (!c || (c.status !== "DRAFT" && c.status !== "READY")) return null;
+      await tx.contractDocument.upsert({
+        where: { workspaceId_number_version: { workspaceId, number: c.number, version: 1 } },
+        create: {
+          workspaceId, contractId: id, kind: "CONTRACT", number: c.number, bodyEnc: encrypt("{}"), status: "SIGNED",
+          signedDay: d.signedDay, signedPlace: d.signedPlace, witnesses: d.witnesses, scanUrl: d.scanUrl || null,
+        },
+        update: { status: "SIGNED", signedDay: d.signedDay, signedPlace: d.signedPlace, witnesses: d.witnesses, scanUrl: d.scanUrl || null },
+      });
+      return tx.investmentContract.update({ where: { id }, data: { status: "SIGNED" } });
+    });
+    if (!row) return { ok: false, error: "এই চুক্তি সইয়ের অবস্থায় নেই" };
+    await recordActivity(gate.access, {
+      action: "UPDATE", entity: "InvestmentContract", entityId: id, entityLabel: row.number, summary: `${row.number} signed on ${d.signedDay}`,
+    });
+    refresh(slug);
+    return { ok: true };
+  } catch (e) {
+    return refused(e);
+  }
+}
+
+// ── Money that isn't working yet ────────────────────────────────────
+
+const MoneySchema = z.object({
+  amount: z.coerce.number().positive("টাকার অঙ্ক দিন").max(9_999_999_999),
+  date: dhakaDateField,
+  method: text(60),
+  note: text(300),
+  requestKey: z.string().min(8).max(80),
+});
+
+/**
+ * Take an investor's money in. It lands in the till as money held for them:
+ * no ratio, profit or limit moves until it is put to work.
+ */
+export async function receiveMoney(slug: string, contractId: string, form: FormData): Promise<InvestorResult> {
+  const gate = await investorGate(slug, "full");
+  if (!gate.ok) return gate;
+  const { workspaceId } = gate;
+  const parsed = MoneySchema.safeParse(get(form));
+  if (!parsed.success) return failed(parsed.error);
+  const d = parsed.data;
+  if (dhakaDayKey(d.date.at) > dhakaToday()) return { ok: false, error: "সামনের তারিখ দেওয়া যায় না", field: "date" };
+  try {
+    const done = await runSerializable(async (tx) => {
+      const again = await tx.investorTxn.findUnique({ where: { requestKey: d.requestKey } });
+      if (again) return { id: again.id, c: null };
+      const c = await tx.investmentContract.findFirst({
+        where: { id: contractId, workspaceId }, include: { investor: { select: { name: true } } },
+      });
+      if (!c) return { error: "চুক্তি পাওয়া যায়নি" };
+      if (c.status !== "SIGNED" && c.status !== "ACTIVE") return { error: "চুক্তিতে সই না হলে টাকা জমা নেওয়া যায় না" };
+      const got = await tx.investorTxn.groupBy({
+        by: ["type"], where: { contractId, type: { in: ["HELD_IN", "HELD_RETURNED"] } }, _sum: { amount: true },
+      });
+      const sum = (t: string) => Number(got.find((g) => g.type === t)?._sum.amount ?? 0);
+      const left = round2(Number(c.capital) - sum("HELD_IN") + sum("HELD_RETURNED"));
+      if (d.amount > left) return { error: `এই চুক্তিতে আর ${left.toFixed(2)} টাকা জমা নেওয়া যাবে`, field: "amount" };
+      const txn = await tx.investorTxn.create({
+        data: {
+          workspaceId, investorId: c.investorId, contractId, type: "HELD_IN", amount: d.amount,
+          date: d.date.at, dateHasTime: d.date.hasTime, day: dhakaDayKey(d.date.at),
+          method: d.method || null, note: d.note || null, requestKey: d.requestKey,
+          treasuryEntry: {
+            create: {
+              workspaceId, type: "IN", amount: d.amount, source: `Investor — ${c.investor.name}`,
+              note: `${c.number} · আমানত`, date: d.date.at, dateHasTime: d.date.hasTime,
+            },
+          },
+        },
+      });
+      return { id: txn.id, c };
+    });
+    if ("error" in done) return { ok: false, error: done.error!, field: done.field };
+    if (done.c) {
+      await recordActivity(gate.access, {
+        action: "CREATE", entity: "InvestorTxn", entityId: done.id, entityLabel: done.c.investor.name,
+        summary: `Received ৳${d.amount} from ${done.c.investor.name} for ${done.c.number}`,
+      });
+      refresh(slug);
+      revalidatePath(`/${slug}/treasury`);
+    }
+    return { ok: true, id: done.id };
+  } catch (e) {
+    return refused(e);
+  }
+}
+
+/** Give held money back. Not an expense, and nothing else moves. */
+export async function returnHeldMoney(slug: string, contractId: string, form: FormData): Promise<InvestorResult> {
+  const gate = await investorGate(slug, "full");
+  if (!gate.ok) return gate;
+  const { workspaceId } = gate;
+  const parsed = MoneySchema.safeParse(get(form));
+  if (!parsed.success) return failed(parsed.error);
+  const d = parsed.data;
+  try {
+    const done = await runSerializable(async (tx) => {
+      const again = await tx.investorTxn.findUnique({ where: { requestKey: d.requestKey } });
+      if (again) return { id: again.id, c: null };
+      const c = await tx.investmentContract.findFirst({
+        where: { id: contractId, workspaceId }, include: { investor: { select: { name: true } } },
+      });
+      if (!c) return { error: "চুক্তি পাওয়া যায়নি" };
+      const held = await heldIn(tx, workspaceId, contractId);
+      if (d.amount > held) return { error: `আমানত আছে ${held.toFixed(2)}`, field: "amount" };
+      // Free cash counts this contract's own held money as its own.
+      await assertFreeCash(tx, workspaceId, round2(d.amount - held));
+      const txn = await tx.investorTxn.create({
+        data: {
+          workspaceId, investorId: c.investorId, contractId, type: "HELD_RETURNED", amount: d.amount,
+          date: d.date.at, dateHasTime: d.date.hasTime, day: dhakaDayKey(d.date.at),
+          method: d.method || null, note: d.note || null, requestKey: d.requestKey,
+          treasuryEntry: {
+            create: {
+              workspaceId, type: "OUT", amount: d.amount, source: `Investor — ${c.investor.name}`,
+              note: `${c.number} · আমানত ফেরত`, date: d.date.at, dateHasTime: d.date.hasTime,
+            },
+          },
+        },
+      });
+      return { id: txn.id, c };
+    });
+    if ("error" in done) return { ok: false, error: done.error!, field: done.field };
+    if (done.c) {
+      await recordActivity(gate.access, {
+        action: "CREATE", entity: "InvestorTxn", entityId: done.id, entityLabel: done.c.investor.name,
+        summary: `Returned ৳${d.amount} held for ${done.c.investor.name}`,
+      });
+      refresh(slug);
+      revalidatePath(`/${slug}/treasury`);
+    }
+    return { ok: true, id: done.id };
+  } catch (e) {
+    return refused(e);
+  }
+}

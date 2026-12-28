@@ -17,6 +17,7 @@ export type Module =
   | "team" // settings/team
   | "backup"
   | "activity" // who changed what — the audit trail
+  | "investors" // outside money sharing in profit and loss
   | "dashboard";
 
 export type Access = "none" | "view" | "add" | "edit" | "full";
@@ -44,6 +45,7 @@ const MATRIX: Record<Role, Partial<Record<Module, Access>>> = {
     team: "full",
     backup: "full",
     activity: "full",
+    investors: "full",
   },
   PARTNER: {
     dashboard: "view",
@@ -62,6 +64,7 @@ const MATRIX: Record<Role, Partial<Record<Module, Access>>> = {
     // changed what. Manager and Staff cannot: knowing their work is logged is
     // the point, reading everyone else's is not.
     activity: "view",
+    investors: "view",
   },
   MANAGER: {
     dashboard: "view",
@@ -77,6 +80,7 @@ const MATRIX: Record<Role, Partial<Record<Module, Access>>> = {
     team: "none",
     backup: "none",
     activity: "none",
+    investors: "none",
   },
   STAFF: {
     dashboard: "view",
@@ -92,6 +96,7 @@ const MATRIX: Record<Role, Partial<Record<Module, Access>>> = {
     team: "none",
     backup: "none",
     activity: "none",
+    investors: "none",
   },
 };
 
@@ -169,6 +174,7 @@ export function moduleForSegment(segment: string, subSegment?: string): Module |
     "internal-purchases": "internal-purchases",
     reports: "reports",
     activity: "activity",
+    investors: "investors",
   };
   return map[segment] ?? null;
 }

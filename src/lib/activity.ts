@@ -220,6 +220,12 @@ export const ENTITY_LABEL: Record<string, string> = {
   Membership: "Team member",
   Invite: "Invite",
   Workspace: "Workspace",
+  Investor: "Investor",
+  InvestmentContract: "Investment contract",
+  InvestmentPool: "Investment pool",
+  InvestmentSettlement: "Investor settlement",
+  InvestorTxn: "Investor money",
+  InvestorExit: "Investor exit",
   ResellerPriceList: "Reseller price list",
   ResellerVariantPrice: "Reseller price",
 };
