@@ -15,7 +15,7 @@ export const CONTRACT_KIND_INFO: Record<
     hint: "নির্দিষ্ট চালানে টাকা, লাভ চুক্তির হারে, লস মূলধন থেকে",
     solid: "bg-emerald-600 text-white",
     line: "border-emerald-600/60 text-emerald-700 dark:text-emerald-400",
-    ready: false,
+    ready: true,
   },
   POOL_MUDARABA: {
     label: "মুদারাবা",

@@ -229,6 +229,8 @@ export const ENTITY_LABEL: Record<string, string> = {
   ShareEvent: "Company shares",
   ShareOffer: "Share offer",
   Debt: "Debt",
+  InvestmentLot: "Batch goods",
+  InvestmentCostLink: "Batch cost",
   ResellerPriceList: "Reseller price list",
   ResellerVariantPrice: "Reseller price",
 };

@@ -12,6 +12,8 @@ import { investorGate, refused, type InvestorResult } from "@/lib/investors/gate
 import { PoolRefused } from "@/lib/investors/pool-change";
 import { fromPaisa, minPaisa, toPaisa } from "@/lib/investors/paisa";
 import { poolAt } from "@/lib/investors/pool-data";
+import { batchAt } from "@/lib/investors/batch-data";
+import { batchCycle, batchProblems } from "@/lib/investors/batch-cycle";
 import { payableNow, type TermsRow } from "@/lib/investors/settlement";
 import {
   assertCash,
@@ -40,16 +42,17 @@ export async function closeCycle(slug: string, contractId: string): Promise<Inve
   try {
     const now = await readPoolNow(workspaceId);
     const c = await contractForCycle(workspaceId, contractId);
-    if (!c || c.status !== "ACTIVE" || !now.view) return { ok: false, error: "চুক্তিটি চালু অবস্থায় নেই" };
+    const batch = c?.kind === "BATCH_MUDARABA" ? now.books.batches : null;
+    if (!c || c.status !== "ACTIVE" || !(batch || now.view)) return { ok: false, error: "চুক্তিটি চালু অবস্থায় নেই" };
     const { next, late } = dueCycle(c, now.books.today);
     if (!next) return { ok: false, error: "সব চক্রের হিসাব বন্ধ হয়ে গেছে" };
     if (!late) return { ok: false, error: `পরের হিসাব ${next.day} তারিখের। দিনটা শেষ হলে বন্ধ করা যাবে।` };
-    const problems = ledgerProblems(now.view, now.extra);
+    const problems = batch ? await batchProblems(batch, c.id, next.day) : ledgerProblems(now.view!, now.extra);
     if (problems.length) {
       throw new PoolRefused(problems.map((p) => p.message + (p.items ? ` ${p.items.slice(0, 5).join("; ")}` : "")).join("\n"));
     }
-    const view = await poolAt(now.books, now.view.pool, next.day);
-    const f = cycleFigures(view, now.view, c, { payoutDay: next.payout, terms: next.terms });
+    const o = { payoutDay: next.payout, terms: next.terms };
+    const f = batch ? batchCycle(batch, c, next.day, o) : cycleFigures(await poolAt(now.books, now.view!.pool, next.day), now.view!, c, o);
     const s = await poolTx(now, (tx) => writeCycle(tx, c, next.day, f, { payoutDay: next.payout, mode: next.terms.payoutMode, userId: gate.access.userId }));
     await recordActivity(gate.access, {
       action: "CREATE", entity: "InvestmentSettlement", entityId: s.id, entityLabel: `${c.number} #${s.cycle}`,
@@ -164,10 +167,11 @@ export async function payProfit(slug: string, settlementId: string, form: FormDa
   try {
     if (await prisma.investorTxn.findUnique({ where: { requestKey: d.requestKey } })) return { ok: true };
     const [s, now] = [await settlementOf(workspaceId, settlementId), await readPoolNow(workspaceId)];
-    if (!s || !now.view) return { ok: false, error: "হিসাবটি পাওয়া যায়নি" };
+    const batch = s?.contract.kind === "BATCH_MUDARABA" ? now.books.batches : null;
+    if (!s || !(batch || now.view)) return { ok: false, error: "হিসাবটি পাওয়া যায়নি" };
     const later = await prisma.investmentSettlement.count({ where: { contractId: s.contractId, cycle: { gt: s.cycle } } });
     if (later) return { ok: false, error: "পরের চক্রের হিসাব হয়ে গেছে, টাকা সেখান থেকে দিন" };
-    const at = now.view.standing.contracts.get(s.contractId);
+    const at = batch ? batchAt(batch, s.contractId) : now.view!.standing.contracts.get(s.contractId);
     const c = s.contract;
     if (!at || c.status !== "ACTIVE") return { ok: false, error: "চুক্তিটি চালু অবস্থায় নেই" };
     const allowed = payableNow({
@@ -184,12 +188,12 @@ export async function payProfit(slug: string, settlementId: string, form: FormDa
       };
     }
     const id = await poolTx(now, async (tx) => {
-      await assertCash(tx, now, d.amount);
+      await assertCash(tx, now, d.amount, 0, batch ? [c.id] : []);
       const t = await tx.investorTxn.create({
         data: {
           workspaceId, investorId: c.investorId, contractId: c.id, type: "PROFIT_PAID", amount: d.amount,
           date: d.date.at, dateHasTime: d.date.hasTime, day: dhakaDayKey(d.date.at), method: d.method || null,
-          periodId: now.view!.periods.at(-1)!.row.id, settlementId, requestKey: d.requestKey,
+          periodId: batch ? null : now.view!.periods.at(-1)!.row.id, settlementId, requestKey: d.requestKey,
           treasuryEntry: {
             create: {
               workspaceId, type: "OUT", amount: d.amount, source: `Investor — ${c.investor.name}`, note: `${c.number} · লাভ, চক্র ${s.cycle}`,

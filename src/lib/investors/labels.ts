@@ -42,6 +42,16 @@ export const PROFIT_LINE_LABEL: Record<string, string> = {
   relatedPartyAddedBack: "আত্মীয়ের কাছে বাড়তি দাম, পুলে ফেরত",
   ownerSalary: "মালিকের বেতন",
   batchInvestors: "চালানের investor-দের অংশ",
+  batchNegligenceAddedBack: "চালানে মালিকের অবহেলার লস, পুলে ফেরত",
+  batchSales: "চালানের মাল বিক্রি",
+  batchOrderCosts: "ওই অর্ডারগুলোর কুরিয়ার, COD, উপহার ও ফেরতের খরচ",
+  batchUnpaid: "যে টাকা গ্রাহক দেননি",
+  batchPackaging: "প্যাকেজিং",
+  batchGoods: "বিক্রি হওয়া মালের কেনা দাম",
+  batchLost: "নষ্ট বা হারানো মাল, কেনা দামে",
+  batchCosts: "চালানে ধরা বিজ্ঞাপন ও বিশেষ খরচ",
+  batchNegligence: "অবহেলার লস, ব্যবসা পুষিয়ে দিয়েছে",
+  batchLeftover: "শেষে বাকি মাল ব্যবসা কিনে নিয়েছে, কেনা দামের চেয়ে কমবেশি",
 };
 
 export const TAG_LABEL: Record<string, string> = {

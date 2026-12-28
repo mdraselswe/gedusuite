@@ -17,6 +17,7 @@ import { exitDue, heldTotal, loadPool, type PoolView } from "./pool-data";
 import { heldIn } from "./gate";
 import { PoolRefused } from "./pool-change";
 import { totalDebt, waivedUpTo } from "./debt-view";
+import { batchCash, batchShareAtMost, loadBatches } from "./batch-data";
 
 /**
  * What the owners may call theirs once somebody else's money is in the till.
@@ -28,11 +29,13 @@ import { totalDebt, waivedUpTo } from "./debt-view";
 const INVESTOR = "investor:";
 /** An owner with no Partner of their own: their share money is a deposit too. */
 const OWNER = "owner:";
+/** Batch investors' money buys their own goods and nothing else, so it is no deposit beside the others. */
+const POOLED = { contract: { kind: { not: "BATCH_MUDARABA" as const } } };
 
 /** Whether anybody but the partners has ever put money to work here. */
 async function anyoneElsesCapital(workspaceId: string): Promise<boolean> {
   const [investor, owner] = await Promise.all([
-    prisma.investorTxn.findFirst({ where: { workspaceId, type: "CAPITAL_IN" }, select: { id: true } }),
+    prisma.investorTxn.findFirst({ where: { workspaceId, type: "CAPITAL_IN", ...POOLED }, select: { id: true } }),
     prisma.treasuryEntry.findFirst({ where: { workspaceId, shareEventId: { not: null }, partnerTxnId: null }, select: { id: true } }),
   ]);
   return !!investor || !!owner;
@@ -80,7 +83,7 @@ async function ledger(workspaceId: string): Promise<PartnerLedgerInput> {
       select: { paidByPartnerId: true, paidFromTreasury: true, amount: true, date: true },
     }),
     prisma.investorTxn.findMany({
-      where: { workspaceId, type: { in: ["CAPITAL_IN", "CAPITAL_RETURN", "EXIT_PAID"] } },
+      where: { workspaceId, type: { in: ["CAPITAL_IN", "CAPITAL_RETURN", "EXIT_PAID"] }, ...POOLED },
       orderBy: [{ date: "asc" }, { createdAt: "asc" }],
       select: { contractId: true, type: true, amount: true, date: true, via: true },
     }),
@@ -149,18 +152,28 @@ export type OwnersCapital = BusinessCapitalSummary & {
 
 /** businessCapitalSummary, with investors' money told apart from the owners'. */
 export async function ownersCapital(workspaceId: string): Promise<OwnersCapital> {
-  const [found, { partners, investors, owners }, debt] = await Promise.all([
+  const [found, { partners, investors, owners }, debt, goods, batch] = await Promise.all([
     businessCapitalSummary(workspaceId),
     balancesWithInvestors(workspaceId),
     totalDebt(workspaceId),
+    prisma.investmentLot.aggregate({ where: { workspaceId }, _sum: { amount: true } }),
+    prisma.investmentContract.findMany({ where: { workspaceId, kind: "BATCH_MUDARABA", startDay: { not: null } }, select: { txns: true } }),
   ]);
+  // A purchase with no source written down counts as the partners' own money.
+  // These were bought with an investor's, and the lot says so.
+  const batchSpend = Number(goods._sum.amount ?? 0);
+  const batchIn = round2(batch.reduce((n, c) => {
+    const sum = (...types: string[]) => c.txns.filter((t) => types.includes(t.type)).reduce((x, t) => x + Number(t.amount), 0);
+    return n + Math.max(0, sum("CAPITAL_IN") - sum("CAPITAL_RETURN", "EXIT_PAID"));
+  }, 0));
   // Instalments already paid come off what suppliers are owed; a loan is owed
   // to nobody that figure knows about.
   const s = {
     ...found, loans: debt.qard, supplierDue: round2(found.supplierDue + debt.beyondSuppliers - debt.qard),
     businessHoldings: round2(found.businessHoldings - debt.beyondSuppliers),
+    capitalSpend: round2(found.capitalSpend - batchSpend), totalRemaining: round2(found.totalRemaining + batchSpend),
   };
-  if (investors.length + owners.length === 0) return { ...s, investorInvested: 0, investorSpend: 0 };
+  if (investors.length + owners.length === 0) return { ...s, investorInvested: batchIn, investorSpend: batchSpend };
   const sum = (rows: Iterable<PartnerBalance>, key: "treasuryCapitalSpend" | "treasuryCapitalRemaining" | "netCapital" | "depositedToTreasury") =>
     round2([...rows].reduce((n, b) => n + b[key], 0));
   const everyOwner = [...partners.values(), ...owners];
@@ -176,8 +189,8 @@ export async function ownersCapital(workspaceId: string): Promise<OwnersCapital>
     capitalSpend: round2(s.capitalSpend + moved),
     totalRemaining: round2(s.totalRemaining + sum(owners, "netCapital") - moved),
     salesFundedSpend: round2(Math.max(0, s.treasuryFundedSpend - theirs - investorSpend)),
-    investorInvested: sum(investors, "netCapital"),
-    investorSpend,
+    investorInvested: round2(sum(investors, "netCapital") + batchIn),
+    investorSpend: round2(investorSpend + batchSpend),
   };
 }
 
@@ -214,13 +227,15 @@ export type OwnersProfit = {
 
 /** Profit still the owners' to hand out (৩.৪). */
 export async function ownersDistributable(workspaceId: string, given?: PoolView | null): Promise<OwnersProfit> {
-  const [profit, view, closed, settled, waived] = await Promise.all([
+  const [profit, view, pools, settled, waived, batches] = await Promise.all([
     totalBusinessProfit(workspaceId),
     given === undefined ? loadPool(workspaceId) : given,
     closedPoolsShare(workspaceId),
     settledBefore(workspaceId),
     waivedUpTo(workspaceId),
+    loadBatches(workspaceId),
   ]);
+  const closed = round2(pools + fromPaisa(batchShareAtMost(batches)));
   if (!view) {
     return {
       profit, investorShare: closed, waived, limit: null,
@@ -238,7 +253,12 @@ export async function ownersDistributable(workspaceId: string, given?: PoolView 
   };
 }
 
-export type Earmark = { undrawn: number; exitDue: number; held: number; total: number };
+export type Earmark = {
+  undrawn: number; exitDue: number; held: number;
+  /** Batch investors' own cash: money not yet spent on goods, and what sales have brought back. */
+  batch: number;
+  total: number;
+};
 
 /** How much of the till is already an investor's: owed, or only being held. */
 export async function investorEarmark(workspaceId: string, given?: PoolView | null): Promise<Earmark> {
@@ -260,7 +280,8 @@ export async function investorEarmark(workspaceId: string, given?: PoolView | nu
     held = inTrust;
   }
   due = round2(due);
-  return { undrawn, exitDue: due, held, total: round2(undrawn + due + held) };
+  const batch = fromPaisa(batchCash(view ? view.books.batches : await loadBatches(workspaceId)));
+  return { undrawn, exitDue: due, held, batch, total: round2(undrawn + due + held + batch) };
 }
 
 /**
@@ -268,7 +289,7 @@ export async function investorEarmark(workspaceId: string, given?: PoolView | nu
  * the transaction: if it moved in between, the decision was about old figures.
  */
 export async function poolStamp(tx: Prisma.TransactionClient, workspaceId: string): Promise<string> {
-  const [pool, period, txns, settlements, given, events, exits, shares, debts] = await Promise.all([
+  const [pool, period, txns, settlements, given, events, exits, shares, debts, lots, costs] = await Promise.all([
     tx.investmentPool.findUnique({ where: { openKey: workspaceId }, select: { id: true } }),
     tx.poolPeriod.aggregate({ where: { workspaceId, pool: { openKey: workspaceId } }, _max: { seq: true } }),
     tx.investorTxn.aggregate({ where: { workspaceId }, _count: true, _sum: { amount: true } }),
@@ -278,10 +299,12 @@ export async function poolStamp(tx: Prisma.TransactionClient, workspaceId: strin
     tx.investorExit.count({ where: { workspaceId, value: { not: null } } }),
     tx.shareEvent.count({ where: { workspaceId, status: "CONFIRMED" } }),
     tx.debt.findMany({ where: { workspaceId, status: { in: ["OPEN", "CLOSED"] } }, select: { id: true, _count: { select: { txns: true } } }, orderBy: { id: "asc" } }),
+    tx.investmentLot.aggregate({ where: { workspaceId }, _count: true, _sum: { amount: true } }),
+    tx.investmentCostLink.aggregate({ where: { workspaceId }, _count: true, _sum: { amount: true } }),
   ]);
   return [
     pool?.id, period._max.seq, txns._count, txns._sum.amount, settlements, given._count, given._sum.totalAmount, events, exits, shares,
-    debts.map((d) => `${d.id}:${d._count.txns}`).join(","),
+    debts.map((d) => `${d.id}:${d._count.txns}`).join(","), lots._count, lots._sum.amount, costs._count, costs._sum.amount,
   ].join("|");
 }
 

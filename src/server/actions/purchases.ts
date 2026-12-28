@@ -25,6 +25,7 @@ export type ActionResult = { ok: true } | ActionFailure;
 
 /** Paid for by instalments: switching its funding would take the money twice. */
 const ON_DEBT = "These goods came in on a debt to a lender, with a signed price — they can't be edited or deleted here";
+const ON_BATCH = "These goods were bought with a batch investor's money — change or remove them from the contract's own page";
 
 
 /**
@@ -242,6 +243,7 @@ export async function updatePurchase(
   ]);
   if (!existing) return { ok: false, error: "Purchase not found" };
   if (existing.debtId) return { ok: false, error: ON_DEBT };
+  if (await prisma.investmentLot.count({ where: { purchaseId: existing.id } })) return { ok: false, error: ON_BATCH };
   if (!variant) return { ok: false, error: "Product variant not found" };
   if (d.supplierId && !supplier) return { ok: false, error: "Supplier not found" };
   if (needsPartner && !partner) return { ok: false, error: "Partner not found" };
@@ -391,6 +393,7 @@ export async function deletePurchase(
   const existing = await prisma.purchase.findFirst({
     where: { id, workspaceId },
     select: {
+      id: true,
       quantity: true,
       debtId: true,
       productVariantId: true,
@@ -401,6 +404,7 @@ export async function deletePurchase(
   });
   if (!existing) return { ok: true };
   if (existing.debtId) return { ok: false, error: ON_DEBT };
+  if (await prisma.investmentLot.count({ where: { purchaseId: existing.id } })) return { ok: false, error: ON_BATCH };
 
   const stock = await variantStockMap(workspaceId, [existing.productVariantId]);
   const onHand = stock.get(existing.productVariantId) ?? 0;

@@ -30,6 +30,7 @@ import { PoolRefused, nextPeriod, type NextPeriod, type PoolChange } from "./poo
 import { poolStamp } from "./owner-view";
 import { nextCycle, schedule, settle, termsOn, type TermsRow } from "./settlement";
 import { extraHoldings } from "./extra-holdings";
+import { batchCash } from "./batch-data";
 
 /**
  * Writing to the pool: a new ratio period, or a closed cycle.
@@ -260,10 +261,10 @@ export async function writePeriod(tx: Prisma.TransactionClient, w: PeriodWrite):
   return { poolId, periodId: period.id, lines: valuation.lines };
 }
 
-/** The cash a pool write may spend: the till less everything held or owed to investors who left. */
-export async function assertCash(tx: Prisma.TransactionClient, now: PoolNowData, need: number, ownDue = 0) {
+/** The cash a pool write may spend: the till less everything held, owed to investors who left, or in other people's batches. */
+export async function assertCash(tx: Prisma.TransactionClient, now: PoolNowData, need: number, ownDue = 0, ownBatches: readonly string[] = []) {
   const input = grossValuation(now.books, now.extra);
-  const free = round2(now.books.treasury - (input.held ?? 0) - Math.max(0, round2((input.exitDue ?? 0) - ownDue)));
+  const free = round2(now.books.treasury - (input.held ?? 0) - Math.max(0, round2((input.exitDue ?? 0) - ownDue)) - fromPaisa(batchCash(now.books.batches, ownBatches)));
   if (free < need) {
     throw new PoolRefused(
       `দেওয়ার মতো নগদ নেই: আমানত ও আগের পাওনা বাদে আছে ${free.toFixed(2)}, লাগবে ${need.toFixed(2)}। টাকাটা পাওনা হিসেবে থাকবে।`,
@@ -295,6 +296,10 @@ export type SettlementSnapshot = {
     lines: { key: string; amount: number }[];
     orders: { id: string; profit: number; state: string }[];
     runningOrders: number;
+    /** A batch of their own: nobody else's capital is in it. */
+    batch?: true;
+    /** …and which pieces of it had gone where on the day. */
+    goods?: { purchaseId: string; name: string; day: string; unitCost: number; amount: number; bought: number; sold: number; onWay: number; lost: number; given: number; left: number }[];
   }[];
   capital: number;
   undrawn: number;

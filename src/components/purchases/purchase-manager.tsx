@@ -65,7 +65,7 @@ type PurchaseRow = DhakaStamp & {
   paidFromTreasury: boolean;
   /** Bought on account and still owed for. */
   onCredit: boolean;
-  onDebt: boolean;
+  lockedBy: string | null;
   unitCost: number;
   salePrice: number | null;
   quantity: number;
@@ -646,7 +646,7 @@ export function PurchaseManager({
                     {
                       key: "funding",
                       header: "Funding",
-                      cell: (p: PurchaseRow) => (p.onDebt ? `${fundingLabel(p)} · মুরাবাহা` : fundingLabel(p)),
+                      cell: (p: PurchaseRow) => (p.lockedBy === "চালান মুদারাবা" ? p.lockedBy : p.lockedBy ? `${fundingLabel(p)} · ${p.lockedBy}` : fundingLabel(p)),
                     },
                   ]
                 : []),
@@ -686,7 +686,7 @@ export function PurchaseManager({
                       key: "actions",
                       header: "",
                       cardFullWidth: true,
-                      cell: (p: PurchaseRow) => p.onDebt ? null : (
+                      cell: (p: PurchaseRow) => p.lockedBy ? null : (
                         <DropdownMenu>
                           <DropdownMenuTrigger
                             render={<Button variant="ghost" size="icon-sm" aria-label="Actions" title="Actions" />}

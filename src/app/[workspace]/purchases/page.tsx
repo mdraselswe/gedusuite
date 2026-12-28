@@ -94,7 +94,7 @@ export default async function PurchasesPage({
           : listFilters.funding === "CREDIT"
             ? { onCredit: true }
             : listFilters.funding === "NONE"
-              ? { paidByPartnerId: null, paidFromTreasury: false, onCredit: false }
+              ? { paidByPartnerId: null, paidFromTreasury: false, onCredit: false, lots: { none: {} } }
               : {};
   const sort: PurchaseSort = sp.sort && sp.sort in SORTS ? (sp.sort as PurchaseSort) : "date_desc";
   const access = await workspaceAccess(slug);
@@ -150,6 +150,7 @@ export default async function PurchasesPage({
         take: PAGE_SIZE,
         include: {
           supplier: { select: { name: true } },
+          _count: { select: { lots: true } },
           paidByPartner: { select: { user: { select: { name: true, email: true } } } },
           productVariant: {
             select: {
@@ -192,7 +193,7 @@ export default async function PurchasesPage({
       : null,
     paidFromTreasury: pu.paidFromTreasury,
     onCredit: pu.onCredit,
-    onDebt: !!pu.debtId,
+    lockedBy: pu.debtId ? "মুরাবাহা" : pu._count.lots ? "চালান মুদারাবা" : null,
     unitCost: Number(pu.unitCost),
     salePrice: pu.salePrice != null ? Number(pu.salePrice) : null,
     quantity: pu.quantity,

@@ -81,6 +81,8 @@ model Workspace {
   /// Company shares: ownership as whole shares rather than typed percentages.
   sharesEnabled       Boolean   @default(false)
   debtsEnabled        Boolean   @default(false)
+  /// Contracts on a single batch of goods.
+  batchEnabled        Boolean   @default(false)
   /// Starts every contract number: "GS" gives GS-INV-2026-001.
   investorCode        String?
   /// When an owner read that the contract wording has not been seen by a
@@ -99,6 +101,8 @@ model Workspace {
   shareholders        Shareholder[]
   debts               Debt[]
   debtInstallments    DebtInstallment[]
+  investmentLots      InvestmentLot[]
+  investmentCostLinks InvestmentCostLink[]
   debtTxns            DebtTxn[]
   shareEvents         ShareEvent[]
   shareOffers         ShareOffer[]
@@ -518,11 +522,12 @@ model Purchase {
   debtId           String?
   createdAt        DateTime  @default(now())
 
-  debt           Debt?          @relation(fields: [debtId], references: [id], onDelete: NoAction)
-  workspace      Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  supplier       Supplier?      @relation(fields: [supplierId], references: [id], onDelete: SetNull)
-  productVariant ProductVariant @relation(fields: [productVariantId], references: [id], onDelete: Cascade)
-  paidByPartner  Partner?       @relation(fields: [paidByPartnerId], references: [id], onDelete: SetNull)
+  debt           Debt?           @relation(fields: [debtId], references: [id], onDelete: NoAction)
+  lots           InvestmentLot[]
+  workspace      Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  supplier       Supplier?       @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  productVariant ProductVariant  @relation(fields: [productVariantId], references: [id], onDelete: Cascade)
+  paidByPartner  Partner?        @relation(fields: [paidByPartnerId], references: [id], onDelete: SetNull)
   treasuryEntry  TreasuryEntry?
   partnerTxn     PartnerTxn? // the INVESTMENT credit mirroring a partner-funded purchase
 
@@ -654,6 +659,7 @@ model Courier {
    * an enum so the second integration is a client file, not a migration.
    */
   /**
+   * /**
    * /**
    * /**
    * /**
@@ -2169,6 +2175,8 @@ model InvestmentContract {
   txns        InvestorTxn[]
   settlements InvestmentSettlement[]
   exits       InvestorExit[]
+  lots        InvestmentLot[]
+  costs       InvestmentCostLink[]
 
   @@unique([workspaceId, number])
   @@unique([workspaceId, year, serial])
@@ -2311,6 +2319,54 @@ model InvestorTxn {
 
   @@index([workspaceId, day])
   @@index([investorId])
+  @@index([contractId])
+}
+
+/// Goods bought with batch investors' money: which purchase, and whose taka.
+/// NoAction holds the purchase in place; it can't be deleted from under them.
+model InvestmentLot {
+  id          String   @id @default(cuid())
+  workspaceId String
+  contractId  String
+  purchaseId  String
+  amount      Decimal  @db.Decimal(12, 2)
+  requestKey  String?  @unique
+  createdAt   DateTime @default(now())
+
+  workspace Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  contract  InvestmentContract @relation(fields: [contractId], references: [id], onDelete: NoAction)
+  purchase  Purchase           @relation(fields: [purchaseId], references: [id], onDelete: NoAction)
+
+  @@unique([contractId, purchaseId])
+  @@index([workspaceId])
+  @@index([purchaseId])
+}
+
+enum BatchCostKind {
+  COST
+  NEGLIGENCE
+}
+
+/// A cost the contract lets a batch carry, tied to the entry it was written in
+/// as; or a loss that was the business's own fault, given back to the batch.
+model InvestmentCostLink {
+  id          String        @id @default(cuid())
+  workspaceId String
+  contractId  String
+  kind        BatchCostKind
+  day         String
+  amount      Decimal       @db.Decimal(12, 2)
+  /// BOOST, INTERNAL_PURCHASE or TREASURY. Null for negligence.
+  entity      String?
+  entityId    String?
+  note        String
+  requestKey  String?       @unique
+  createdAt   DateTime      @default(now())
+
+  workspace Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  contract  InvestmentContract @relation(fields: [contractId], references: [id], onDelete: NoAction)
+
+  @@index([workspaceId])
   @@index([contractId])
 }
 

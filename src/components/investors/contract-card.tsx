@@ -40,11 +40,11 @@ export function ContractCard({ slug, investorId, c, canManage, today, ownersCapi
 }) {
   const facts: [string, React.ReactNode][] = [
     ["টাকা", <Money key="m" value={c.capital} />],
-    [c.rate.of === "TOTAL" ? "মোট লাভের ভাগ" : "নিজের অংশের লাভের ভাগ", `${bn(c.rate.bps / 100)}%`],
+    [c.kind === "BATCH_MUDARABA" ? "চালানের লাভের ভাগ" : c.rate.of === "TOTAL" ? "মোট লাভের ভাগ" : "নিজের অংশের লাভের ভাগ", `${bn(c.rate.bps / 100)}%`],
     ["মেয়াদ", c.startDay && c.endDay ? `${bn(c.startDay)} থেকে ${bn(c.endDay)}` : `${bn(c.termDays)} দিন`],
     ["হিসাব", `${bn(c.editable.terms.settlementEveryDays)} দিন পর পর`],
     ["লাভ", PAYOUT_MODE_LABEL[c.editable.terms.payoutMode]],
-    ["আগে তোলা", `${bn(c.editable.terms.lockInDays)} দিন পর, ${bn(c.editable.terms.exitNoticeDays)} দিন আগে জানিয়ে`],
+    ["আগে তোলা", c.kind === "BATCH_MUDARABA" ? "চালানের সব অর্ডার শেষ হলে" : `${bn(c.editable.terms.lockInDays)} দিন পর, ${bn(c.editable.terms.exitNoticeDays)} দিন আগে জানিয়ে`],
   ];
   if (c.held > 0) facts.push(["আমানত, এখনো খাটছে না", <Money key="h" value={c.held} />]);
 
@@ -100,7 +100,7 @@ function Steps({ slug, investorId, c, today, ownersCapital, others }: {
           <ActionForm action={(f) => receiveMoney(slug, c.id, f)} submit="জমা নিন" done="টাকা আমানত হিসেবে জমা হয়েছে">
             <MoneyBoxes max={c.left} defaultAmount={c.left} />
             <p className="text-xs text-muted-foreground">
-              টাকাটা আগে আমানত হিসেবে ঢুকবে। পুলে খাটানোর আগে লাভ-লসে ধরা হবে না।
+              টাকাটা আগে আমানত হিসেবে ঢুকবে। খাটানো শুরুর আগে লাভ-লসে ধরা হবে না।
             </p>
           </ActionForm>
         </Fold>

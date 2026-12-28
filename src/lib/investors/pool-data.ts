@@ -15,7 +15,6 @@ import {
 import { computeOrderTotals, orderNetProfit } from "@/lib/orders";
 import { recognizedInPeriod } from "@/lib/amortize";
 import { outsideShare } from "@/lib/outside-parcels";
-import { parcelJourney, type JourneyActivity } from "@/lib/parcel-journey";
 import { dhakaDayEnd, dhakaDayKey, dhakaDayStart, dhakaToday } from "@/lib/dhaka-time";
 import { variantFullName } from "@/lib/variants";
 import { round2 } from "@/lib/money";
@@ -25,6 +24,8 @@ import { poolEntitlements, type ContractMoney, type Era, type EraPart } from "./
 import { judgeOrder, poolProfit, salaryFor, type PoolOrder, type PoolProfit, type TagKind, type TaggedLine } from "./pool-profit";
 import { poolStanding, valuationLines, type OwnersMoney, type PoolStanding, type ValuationInput } from "./pool-valuation";
 import { poolReconcile, type Reconciliation } from "./pool-reconcile";
+import { batchShare, loadBatches } from "./batch-data";
+import { withDeliveredDays } from "./delivered-day";
 
 /**
  * Reading the shop's own books into the investor engine.
@@ -59,7 +60,7 @@ export async function readBooks(workspaceId: string, pool: InvestmentPool | null
   const since = pool ? { gt: pool.createdAt } : undefined;
   const [
     orderRows, dates, tagRows, hand, treasury, unbanked, stock, supplierDue, lifetime,
-    purchases, outside, investorTxns, exits, payouts, waived,
+    purchases, outside, investorTxns, exits, payouts, waived, batches,
   ] = await Promise.all([
     prisma.order.findMany({
       where: { workspaceId },
@@ -97,6 +98,7 @@ export async function readBooks(workspaceId: string, pool: InvestmentPool | null
       select: { type: true, amount: true },
     }),
     prisma.debtTxn.findMany({ where: { workspaceId, type: "WAIVED" }, select: { day: true, amount: true } }),
+    loadBatches(workspaceId, today),
   ]);
 
   // Partner-funded spending and hand-written expenses since the pool opened are
@@ -158,8 +160,10 @@ export async function readBooks(workspaceId: string, pool: InvestmentPool | null
   }
   for (const e of events) if (e.kind === "DUE_TO_CAPITAL") owe(e.partnerId, -Number(e.amount));
 
+  // Bought with a batch investor's money, and that is written on the lot.
+  const batchGoods = new Set(batches?.lots.map((l) => l.purchaseId));
   const nobodyPaid = [
-    ...purchases.filter((p) => afterPool(p) && !p.paidFromTreasury && !p.paidByPartnerId && !p.onCredit).map(cost),
+    ...purchases.filter((p) => afterPool(p) && !batchGoods.has(p.id) && !p.paidFromTreasury && !p.paidByPartnerId && !p.onCredit).map(cost),
     ...internals.filter((p) => afterPool(p) && !p.paidFromTreasury && !p.paidByPartnerId && !p.onCredit).map(cost),
     ...boosts.filter((b) => afterPool(b) && !b.paidFromTreasury && !b.paidByPartnerId).map((b) => Number(b.amount)),
   ];
@@ -170,7 +174,7 @@ export async function readBooks(workspaceId: string, pool: InvestmentPool | null
     stockLosses: stockLosses.map((a) => ({
       id: a.id, date: a.date, amount: round2(Math.abs(Math.min(0, a.delta)) * (unitCosts.get(a.productVariantId) ?? 0)),
     })), purchases, internals, boosts, investorTxns, exits, events,
-    treasury, unbanked, stock, supplierDue, lifetime, waived,
+    treasury, unbanked, stock, supplierDue, lifetime, waived, batches,
     hand: hand.map((e): HandEntry => ({
       id: e.id, day: dhakaDayKey(e.date), type: e.type, amount: Number(e.amount), source: e.source, sincePool: afterPool(e),
     })),
@@ -180,38 +184,6 @@ export async function readBooks(workspaceId: string, pool: InvestmentPool | null
     partnerDue,
     nobodyPaid: { count: nobodyPaid.length, amount: round2(nobodyPaid.reduce((s, x) => s + x, 0)) },
   };
-}
-
-type OrderRow = Omit<PoolOrder, "deliveredDay"> & {
-  courierTrackingId: string | null;
-  courierStatus: string | null;
-  courierStatusAt: Date | null;
-  createdAt: Date;
-};
-
-/** The delivery day matters only where money is still owed, so only those are looked up. */
-async function withDeliveredDays(workspaceId: string, rows: OrderRow[], typed: Map<string, string>): Promise<PoolOrder[]> {
-  const wanted = rows.filter(
-    (o) => o.status === "DELIVERED" && !typed.has(o.id) && (o.paymentStatus !== "PAID" || !o.cashInTreasury),
-  );
-  const activity = wanted.length
-    ? await prisma.activityLog.findMany({
-        where: { workspaceId, entity: "Order", entityId: { in: wanted.map((o) => o.id) } },
-        select: { entityId: true, createdAt: true, summary: true, changes: true, action: true },
-      })
-    : [];
-  const byOrder = new Map<string, JourneyActivity[]>();
-  for (const a of activity) byOrder.set(a.entityId, [...(byOrder.get(a.entityId) ?? []), a]);
-  const found = new Map(
-    wanted.map((o) => {
-      const at = parcelJourney(
-        { ...o, cancelledCollected: Number(o.cancelledCollected) },
-        byOrder.get(o.id) ?? [],
-      ).find((s) => s.key === "arrived")?.at;
-      return [o.id, at ? dhakaDayKey(at) : null];
-    }),
-  );
-  return rows.map((o) => ({ ...o, deliveredDay: typed.get(o.id) ?? found.get(o.id) ?? null }));
 }
 
 // ── What the business holds ─────────────────────────────────────────
@@ -396,7 +368,10 @@ function taggedLines(b: Books, from: string | null, to: string): TaggedLine[] {
   return out;
 }
 
-async function profitBetween(b: Books, from: string | null, to: string, asOf: string, salary: number, batchInvestors = ZERO) {
+async function profitBetween(b: Books, from: string | null, to: string, asOf: string, salary: number) {
+  const theirs = (negligence: boolean) =>
+    batchShare(b.batches, to, asOf, { negligence }) - (from ? batchShare(b.batches, addDays(from, -1), asOf, { negligence }) : ZERO);
+  const batchInvestors = theirs(true);
   const range = { from: from ? dhakaDayStart(from) : new Date(0), to: dhakaDayEnd(to) };
   return poolProfit({
     from: from ?? to,
@@ -411,6 +386,7 @@ async function profitBetween(b: Books, from: string | null, to: string, asOf: st
     expenses: await operatingExpenses(b.workspaceId, range),
     tagged: taggedLines(b, from, to),
     batchInvestors,
+    batchNegligence: b.batches?.costs.some((c) => c.kind === "NEGLIGENCE") ? batchInvestors - theirs(false) : ZERO,
     waived: round2(b.waived.filter((w) => (!from || w.day >= from) && w.day <= to).reduce((s, w) => s + Number(w.amount), 0)),
   });
 }

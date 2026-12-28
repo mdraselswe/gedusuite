@@ -52,7 +52,7 @@ export default async function InvestorsPage({ params }: { params: Promise<{ work
       {canManage && (
         <InvestorSettings
           slug={slug} code={ws.investorCode} pool={poolSettingsOf(ws.poolSettings)}
-          on={{ investorsEnabled: ws.investorsEnabled, sharesEnabled: ws.sharesEnabled, debtsEnabled: ws.debtsEnabled }}
+          on={{ investorsEnabled: ws.investorsEnabled, sharesEnabled: ws.sharesEnabled, debtsEnabled: ws.debtsEnabled, batchEnabled: ws.batchEnabled }}
         />
       )}
     </div>

@@ -41,7 +41,10 @@ export default async function InvestorPage({ params }: { params: Promise<{ works
   });
   if (!investor) notFound();
   const today = dhakaToday();
-  const ws = await prisma.workspace.findUniqueOrThrow({ where: { id: access.workspaceId }, select: { debtsEnabled: true } });
+  const ws = await prisma.workspace.findUniqueOrThrow({ where: { id: access.workspaceId }, select: { debtsEnabled: true, batchEnabled: true } });
+  const [batchGoods, suppliers] = ws.batchEnabled
+    ? await Promise.all([goodsList(access.workspaceId), prisma.supplier.findMany({ where: { workspaceId: access.workspaceId }, orderBy: { name: "asc" }, select: { id: true, name: true } })])
+    : [[], []];
   const [debts, goods, business, papers] = ws.debtsEnabled
     ? await Promise.all([
         debtRows(access.workspaceId, id), goodsList(access.workspaceId), businessOf(prisma, access.workspaceId),
@@ -120,7 +123,7 @@ export default async function InvestorPage({ params }: { params: Promise<{ works
         <TabsContent value="contracts" className="space-y-4">
           {canManage && (
             <Fold title="+ নতুন চুক্তির খসড়া" open={contracts.length === 0}>
-              <ContractForm slug={slug} investorId={id} today={today} ownersCapital={capital.owners} others={capital.investors} />
+              <ContractForm slug={slug} investorId={id} today={today} ownersCapital={capital.owners} others={capital.investors} batchOn={ws.batchEnabled} />
             </Fold>
           )}
           {contracts.map((c, i) => (
@@ -131,6 +134,7 @@ export default async function InvestorPage({ params }: { params: Promise<{ works
               <ContractSteps
                 slug={slug} investorId={id} c={c} s={states[i]} sheet={sheet} today={today} canManage={canManage}
                 statementTo={investor.statementTo ?? investor.phone}
+                goods={c.kind === "BATCH_MUDARABA" ? batchGoods : undefined} suppliers={suppliers.map((x) => ({ value: x.id, label: x.name }))}
               />
             </ContractCard>
           ))}

@@ -98,6 +98,7 @@ export function InvestorList({ slug, rows, canManage }: { slug: string; rows: Ro
 const PARTS: { key: Switch; label: string; hint: string }[] = [
   { key: "investorsEnabled", label: "Investor", hint: "মুদারাবা পুল, চুক্তিপত্র, হিসাবের চক্র" },
   { key: "debtsEnabled", label: "দেনা", hint: "মুরাবাহায় বাকিতে মাল, আর সুদমুক্ত ধার" },
+  { key: "batchEnabled", label: "চালান মুদারাবা", hint: "নির্দিষ্ট চালানে আলাদা টাকা, লাভ-লস শুধু সেই মালের" },
   { key: "sharesEnabled", label: "কোম্পানির share", hint: "মালিকানা পূর্ণসংখ্যার share-এ, নতুন মালিক, বেচাকেনা" },
 ];
 

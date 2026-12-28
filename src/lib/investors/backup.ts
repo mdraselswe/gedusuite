@@ -37,6 +37,8 @@ const ORDER = [
   ["investmentSettlements", "investmentSettlement"],
   ["settlementAcks", "settlementAck"],
   ["investorTxns", "investorTxn"],
+  ["investmentLots", "investmentLot"],
+  ["investmentCostLinks", "investmentCostLink"],
   ["shareholders", "shareholder"],
   ["shareEvents", "shareEvent"],
   ["shareOffers", "shareOffer"],

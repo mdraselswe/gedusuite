@@ -80,7 +80,7 @@ describe("what the owners may call theirs", () => {
     expect(await ownersCapital(ws)).toMatchObject(old[1]);
     const o = await ownersDistributable(ws);
     expect(o).toMatchObject({ investorShare: 0, limit: null, distributable: old[2].distributableProfit });
-    expect(await investorEarmark(ws)).toEqual({ undrawn: 0, exitDue: 0, held: 0, total: 0 });
+    expect(await investorEarmark(ws)).toEqual({ undrawn: 0, exitDue: 0, held: 0, batch: 0, total: 0 });
   });
 
   it("money only being held changes the till and nothing else", async () => {

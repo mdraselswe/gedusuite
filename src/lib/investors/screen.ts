@@ -7,6 +7,8 @@ import { shareMoves } from "./owner-shares";
 import { holdingsNow, totalShares } from "./shares";
 import { exitDue, grossValuation, heldTotal, openQuestions, reconcileNow, valuationFacts } from "./pool-data";
 import { shareBps, totalClaimBps, valuationLines } from "./pool-valuation";
+import { batchAt } from "./batch-data";
+import { batchScreen } from "./batch-cycle";
 import { dueCycle, problemsNow, type ContractForCycle, type PoolNowData } from "./pool-write";
 import { ackState, payableNow, silentFrom, type AckState } from "./settlement";
 
@@ -126,7 +128,9 @@ export type SettlementLine = {
 
 /** One contract's live figures and what can be done with it next. */
 export async function contractState(now: PoolNowData, c: ContractForCycle) {
-  const at = now.view?.standing.contracts.get(c.id) ?? null;
+  const books = c.kind === "BATCH_MUDARABA" ? now.books.batches : null;
+  const mine = books && c.startDay ? batchAt(books, c.id) : null;
+  const at = mine ? { capital: mine.left, undrawn: mine.undrawn, value: mine.value, total: mine.total, overLoss: false } : now.view?.standing.contracts.get(c.id) ?? null;
   const live = c.status === "ACTIVE" && !!at;
   const [settlements, exits, buyers, moves] = await Promise.all([
     prisma.investmentSettlement.findMany({ where: { contractId: c.id }, orderBy: { cycle: "desc" }, include: { ack: true, txns: true } }),
@@ -154,12 +158,14 @@ export async function contractState(now: PoolNowData, c: ContractForCycle) {
     live,
     capital: at ? fromPaisa(at.capital) : 0, undrawn: at ? fromPaisa(at.undrawn) : 0, value: at ? fromPaisa(at.value) : 0,
     /** Profit so far with orders still on their way counted as if they arrive. Owed to nobody. */
-    estimate: live ? fromPaisa((now.view!.accrued.get(c.id) ?? ZERO)) : 0,
+    estimate: live ? fromPaisa(mine ? mine.accrued : (now.view!.accrued.get(c.id) ?? ZERO)) : 0,
     entitled: at ? fromPaisa(at.total) : 0,
     ownersUndrawn: now.view ? fromPaisa(now.view.standing.owners.undrawn) : 0,
     whole: round2(Object.values(capitalOf(now)).reduce((a, b) => a + b, 0)),
     rate: now.view?.parts.find((p) => p.contractId === c.id)?.rate ?? rateOf(c),
     overLoss: at?.overLoss ?? false,
+    /** The goods behind a batch contract. */
+    batch: mine ? await batchScreen(books!, c.id) : null,
     next: cycle?.next ? { day: cycle.next.day, payout: cycle.next.payout, late: cycle.late } : null,
     settlements: lines,
     exits: exits.map((e) => ({

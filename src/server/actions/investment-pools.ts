@@ -35,6 +35,8 @@ import {
   type PoolNowData,
 } from "@/lib/investors/pool-write";
 import { exitDue } from "@/lib/investors/pool-data";
+import { batchAt } from "@/lib/investors/batch-data";
+import { maxPaisa } from "@/lib/investors/paisa";
 import { businessOf, nextPaperNumber, storePaper } from "@/lib/investors/documents";
 import { exitPaper, receiptPaper, releasePaper } from "@/lib/investors/papers";
 import { schedule } from "@/lib/investors/settlement";
@@ -259,6 +261,7 @@ export async function reinvestProfit(slug: string, contractId: string, form: For
   const d = parsed.data;
   try {
     const c = await activeContract(workspaceId, contractId);
+    if (c.kind === "BATCH_MUDARABA") return { ok: false, error: "চালানের লাভ চালানের মূলধনে যোগ হয় না। নতুন চালানের জন্য নতুন চুক্তি করুন।" };
     const forCycle = (await contractForCycle(workspaceId, contractId))!;
     const plan = await planPeriod(workspaceId, checksFrom(form), `${c.number}: লাভ মূলধনে`, () => [
       { kind: "REINVEST", contractId, amount: toPaisa(d.amount) },
@@ -324,15 +327,20 @@ export async function payAdvance(slug: string, contractId: string, form: FormDat
     if (await prisma.investorTxn.findUnique({ where: { requestKey: d.requestKey } })) return { ok: true };
     const c = await activeContract(workspaceId, contractId);
     const now = await readPoolNow(workspaceId);
-    const at = now.view?.standing.contracts.get(contractId);
+    const batch = c.kind === "BATCH_MUDARABA" && now.books.batches ? batchAt(now.books.batches, contractId) : null;
+    const at = batch ?? now.view?.standing.contracts.get(contractId);
     if (!at) return { ok: false, error: "চুক্তিটি পুলে নেই" };
-    if (toPaisa(d.amount) >= at.value) return { ok: false, error: `তাঁর মোট মূল্য এখন ${fromPaisa(at.value).toFixed(2)}, এর কম হতে হবে`, field: "amount" };
+    if (batch) {
+      // Their capital is in goods: ahead of time there is only the profit that looks to be coming.
+      const most = maxPaisa(maxPaisa(batch.total, batch.accrued) - batch.taken, toPaisa(0));
+      if (toPaisa(d.amount) > most) return { ok: false, error: `চলমান অর্ডারসহ তাঁর আনুমানিক লাভ থেকে এখন সর্বোচ্চ ${fromPaisa(most).toFixed(2)} অগ্রিম দেওয়া যায়`, field: "amount" };
+    } else if (toPaisa(d.amount) >= at.value) return { ok: false, error: `তাঁর মোট মূল্য এখন ${fromPaisa(at.value).toFixed(2)}, এর কম হতে হবে`, field: "amount" };
     await poolTx(now, async (tx) => {
-      await assertCash(tx, now, d.amount);
+      await assertCash(tx, now, d.amount, 0, batch ? [contractId] : []);
       await tx.investorTxn.create({
         data: moneyRow({
           workspaceId, c, name: c.investor.name, type: "PROFIT_ADVANCE", amount: d.amount, what: "অগ্রিম", at: d.date, method: d.method,
-          requestKey: d.requestKey, periodId: now.view!.periods.at(-1)!.row.id,
+          requestKey: d.requestKey, periodId: batch ? null : now.view!.periods.at(-1)!.row.id,
         }),
       });
     });
@@ -361,6 +369,7 @@ export async function giveExitNotice(slug: string, contractId: string, form: For
   if (partial !== null && !(partial > 0)) return { ok: false, error: "অঙ্ক ঠিক নয়", field: "partialAmount" };
   try {
     const c = await activeContract(workspaceId, contractId);
+    if (c.kind === "BATCH_MUDARABA") return { ok: false, error: "চালানের চুক্তি শেষ হয় “চালান শেষ করুন” দিয়ে" };
     const today = dhakaToday();
     // The terms in force now; changing them needs both sides anyway.
     const t = c.terms.filter((x) => !x.effectiveDay || x.effectiveDay <= today).at(-1)!;
@@ -615,7 +624,9 @@ export async function payExit(slug: string, exitId: string, form: FormData): Pro
 function adjustmentNow(now: PoolNowData, contractId: string, atValue: bigint) {
   if (!now.view) return toPaisa(0);
   const open = now.view.money.map((m) => (m.contractId === contractId ? { ...m, frozen: undefined } : m));
-  return poolEntitlements(now.view.eras, open).contracts.get(contractId)!.total - atValue;
+  // A batch ends only once every order is settled, so nothing is left to correct.
+  const fresh = poolEntitlements(now.view.eras, open).contracts.get(contractId);
+  return fresh ? fresh.total - atValue : toPaisa(0);
 }
 
 /** The last correction, thirty days on or when nothing is still on its way. */

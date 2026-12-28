@@ -332,6 +332,6 @@ describe("debts beside everything else", () => {
     const plain = await businessCapitalSummary(shop.ws);
     expect(await ownersCapital(shop.ws)).toMatchObject(plain);
     expect(await ownersDistributable(shop.ws)).toMatchObject({ waived: 0, distributable: (await totalBusinessProfit(shop.ws)).distributableProfit });
-    expect(await extraHoldings(shop.ws)).toEqual({ debts: 0 });
+    expect(await extraHoldings(shop.ws)).toEqual({ debts: 0, batchInvestors: 0 });
   });
 });

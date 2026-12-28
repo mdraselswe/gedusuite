@@ -324,6 +324,8 @@ export async function spendingForRange(
         productVariant: {
           select: { attributes: true, product: { select: { name: true } } },
         },
+        // Bought with a batch investor's money, which was in the treasury.
+        _count: { select: { lots: true } },
       },
       orderBy: { date: "asc" },
     }),
@@ -404,7 +406,7 @@ export async function spendingForRange(
       detail: p.supplier?.name
         ? `${p.quantity} × from ${p.supplier.name}`
         : `${p.quantity} pcs`,
-      funding: fundingOf(p),
+      funding: p._count.lots ? ("TREASURY" as const) : fundingOf(p),
       paidBy: partnerName(p.paidByPartner),
       amount: round2(n(p.unitCost) * p.quantity),
       supplierId: p.supplierId,

@@ -19,7 +19,7 @@ export async function refreshInvestorReminders(workspaceId: string, today = dhak
   });
   if (!ws?.investorsEnabled) return;
   const contracts = await prisma.investmentContract.findMany({
-    where: { workspaceId, status: "ACTIVE", kind: { not: "BATCH_MUDARABA" } },
+    where: { workspaceId, status: "ACTIVE" },
     include: { terms: { orderBy: { createdAt: "asc" } }, settlements: { orderBy: { cycle: "desc" }, take: 1 } },
   });
   const wanted = contracts.flatMap((c) => {

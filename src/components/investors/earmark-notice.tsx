@@ -26,7 +26,8 @@ export async function EarmarkNotice({ workspaceId, always }: { workspaceId: stri
     <InfoNote tone={free < 0 ? "warn" : undefined} title="ট্রেজারির এই টাকা investor-দের">
       <p>
         ট্রেজারির <Money value={till} />-এর মধ্যে <Money value={mark.total} /> তাঁদের: না-তোলা লাভ{" "}
-        <Money value={mark.undrawn} />, বের হওয়ার পাওনা <Money value={mark.exitDue} />, আমানত <Money value={mark.held} />।{" "}
+        <Money value={mark.undrawn} />, বের হওয়ার পাওনা <Money value={mark.exitDue} />, আমানত <Money value={mark.held} />
+        {mark.batch > 0 && <>, চালানের টাকা <Money value={mark.batch} /></>}।{" "}
         {free < 0 ? (
           <>বাকি খরচ তাঁদের টাকায় হাত দিচ্ছে, <Money value={-free} /> কম আছে।</>
         ) : (

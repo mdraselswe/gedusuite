@@ -28,6 +28,8 @@ export function receiptPaper(h: PaperHead, d: {
   received: { day: string; amount: number; method: string | null }[];
   valuation: { key: string; amount: number }[];
   startsOn: string; endDay: string; dates: string[]; rate: Rate;
+  /** Goods of their own: there is no share of the business to state. */
+  batch?: boolean;
 }): Doc {
   return paper("RECEIPT", "টাকা পাওয়ার রসিদ", h, [
     p(`${h.investor}-এর কাছ থেকে চুক্তি ${h.contractNumber}-এর অধীনে ${tk(d.amount)} (কথায়: ${amountInWords(d.amount)}) পাওয়া গেছে। এই রসিদ চুক্তির অংশ।`),
@@ -35,19 +37,20 @@ export function receiptPaper(h: PaperHead, d: {
     {
       t: "table",
       rows: [
-        ["খাটানো শুরু", `${bnDay(h.day)}। ${bnDay(d.startsOn)} থেকে লাভ-লসে অংশ নেবে`],
+        ["খাটানো শুরু", d.batch ? `${bnDay(h.day)}। এই দিন থেকে এই টাকায় চালানের মাল কেনা যাবে` : `${bnDay(h.day)}। ${bnDay(d.startsOn)} থেকে লাভ-লসে অংশ নেবে`],
         ["মেয়াদ শেষ", bnDay(d.endDay)],
         ["তাঁর মূলধন এখন", tk(d.capital)],
-        ["ব্যবসার মোট মূলধন", tk(d.total)],
-        ["চূড়ান্ত অংশ", `${pc2(shareBps(toPaisa(d.capital), toPaisa(d.total)))}${d.signedBps === null ? "" : ` (সইয়ের সময় ছিল ${pc2(d.signedBps)})`}`],
-        ["লাভের ভাগ", `${d.rate.of === "TOTAL" ? "মোট লাভের" : "নিজের অংশের লাভের"} ${pc(d.rate.bps)}`],
+        ...(d.batch ? [] : [
+          ["ব্যবসার মোট মূলধন", tk(d.total)],
+          ["চূড়ান্ত অংশ", `${pc2(shareBps(toPaisa(d.capital), toPaisa(d.total)))}${d.signedBps === null ? "" : ` (সইয়ের সময় ছিল ${pc2(d.signedBps)})`}`],
+        ]),
+        ["লাভের ভাগ", `${d.batch ? "এই চালানের লাভের" : d.rate.of === "TOTAL" ? "মোট লাভের" : "নিজের অংশের লাভের"} ${pc(d.rate.bps)}`],
       ],
     },
-    { t: "h", text: "যে মূল্যায়নে অংশ ঠিক হলো" },
-    { t: "table", head: ["খাত", "টাকা"], right: [1], total: true, rows: [
+    ...(d.batch ? [] : [{ t: "h", text: "যে মূল্যায়নে অংশ ঠিক হলো" } as Block, { t: "table", head: ["খাত", "টাকা"], right: [1], total: true, rows: [
       ...d.valuation.filter((l) => l.amount !== 0).map((l) => [LINE_LABEL[l.key] ?? l.key, tk(l.amount, true)]),
       ["এই টাকা খাটার আগে মোট মূলধন", tk(d.valuation.reduce((s, l) => s + Math.round(l.amount * 100), 0) / 100)],
-    ] },
+    ] } as Block]),
     { t: "h", text: "হিসাবের দিন" },
     p(d.dates.map(bnDay).join(" · ")),
     both(h),
@@ -68,10 +71,19 @@ export function statementPaper(h: PaperHead, s: StatementFigures): Doc {
   for (const e of s.snapshot.periods) {
     const share = pc2(shareBps(toPaisa(e.capital), toPaisa(e.totalCapital)));
     const loss = e.profit < 0;
+    if (e.goods?.length) {
+      blocks.push(
+        { t: "h", text: "চালানের মাল" },
+        {
+          t: "table", head: ["মাল", "কেনা", "বিক্রি", "পথে", "নষ্ট, হারানো বা সরানো", "আছে", "তাঁর টাকা"], right: [1, 2, 3, 4, 5, 6],
+          rows: e.goods.map((g) => [`${g.name} (${bnDay(g.day)}, প্রতিটি ${tk(g.unitCost)})`, bn(g.bought), bn(g.sold), bn(g.onWay), bn(g.lost + g.given), bn(g.left), tk(g.amount)]),
+        },
+      );
+    }
     blocks.push(
       { t: "h", text: `${bnDay(e.from)} থেকে ${bnDay(e.to)}` },
       {
-        t: "table", head: ["ব্যবসার হিসাব", "টাকা"], right: [1], total: true,
+        t: "table", head: [e.batch ? "চালানের হিসাব" : "ব্যবসার হিসাব", "টাকা"], right: [1], total: true,
         rows: [
           ...(e.sales ? [["শেষ হওয়া অর্ডারে বিক্রি (ডেলিভারি চার্জসহ)", tk(e.sales, true)], ["ওই অর্ডারগুলোর মাল ও কুরিয়ার খরচ", tk(ordersOf(e) - e.sales, true)]] : []),
           ...e.lines.filter((l) => !e.sales || l.key !== "orders").map((l) => [PROFIT_LINE_LABEL[l.key] ?? l.key, tk(l.amount, true)]),
@@ -81,8 +93,8 @@ export function statementPaper(h: PaperHead, s: StatementFigures): Doc {
       {
         t: "table",
         rows: [
-          ["তাঁর অংশ", `${tk(e.capital)} ÷ ${tk(e.totalCapital)} = ${share}`],
-          ["সূত্র", loss ? `${tk(Math.abs(e.profit))} লস × ${share}` : e.rateOf === "TOTAL" ? `${tk(e.profit)} × ${pc(e.rateBps)}` : `${tk(e.profit)} × ${share} × ${pc(e.rateBps)}`],
+          ...(e.batch ? [] : [["তাঁর অংশ", `${tk(e.capital)} ÷ ${tk(e.totalCapital)} = ${share}`]]),
+          ["সূত্র", e.batch ? (loss ? `${tk(Math.abs(e.profit))} লস, তাঁর মূলধন ${tk(e.capital)} পর্যন্ত` : `${tk(e.profit)} × ${pc(e.rateBps)}`) : loss ? `${tk(Math.abs(e.profit))} লস × ${share}` : e.rateOf === "TOTAL" ? `${tk(e.profit)} × ${pc(e.rateBps)}` : `${tk(e.profit)} × ${share} × ${pc(e.rateBps)}`],
           ...(e.runningOrders ? [["এখনো চলমান অর্ডার", `${bn(e.runningOrders)}টি, শেষ হলে পরের হিসাবে আসবে`]] : []),
         ],
       },
@@ -159,9 +171,9 @@ export function ratePaper(h: PaperHead, d: { from: number; to: number; startsOn:
 
 /** What their part was worth on the way out, and how it will be paid. */
 export function exitPaper(h: PaperHead, d: {
-  value: number; profitPart: number; capitalPart: number; put: number; result: number; route: keyof typeof ROUTE_LABEL; payWithin: number; partial: boolean;
+  value: number; profitPart: number; capitalPart: number; put: number; result: number; route: keyof typeof ROUTE_LABEL; payWithin: number; partial: boolean; batch?: boolean;
 }): Doc {
-  return paper("EXIT", d.partial ? "আংশিক টাকা তোলার হিসাব" : "বের হওয়ার মূল্যায়ন", h, [
+  return paper("EXIT", d.partial ? "আংশিক টাকা তোলার হিসাব" : d.batch ? "চালান শেষের হিসাব" : "বের হওয়ার মূল্যায়ন", h, [
     p(`চুক্তি ${h.contractNumber} · মূল্যায়নের দিন ${bnDay(h.day)}`),
     { t: "table", right: [1], total: true, rows: [
       ["মোট দেওয়া মূলধন", tk(d.put)],
@@ -173,7 +185,7 @@ export function exitPaper(h: PaperHead, d: {
     p(`কথায়: ${amountInWords(d.value)}`),
     p(d.partial
       ? "বাকি অংশ আগের মতোই লাভ-লসে থাকবে, নতুন অনুপাতে।"
-      : `শোধের পথ: ${ROUTE_LABEL[d.route]}। সময়: ${bn(d.payWithin)} দিনের মধ্যে। তাঁর সময়ের পুরোনো অর্ডারের জন্য একবার শেষ সমন্বয় হবে, এরপর আর নয়।`),
+      : `শোধের পথ: ${ROUTE_LABEL[d.route]}। সময়: ${bn(d.payWithin)} দিনের মধ্যে। ${d.batch ? "চালানের সব অর্ডার শেষ হওয়ার পর এই হিসাব, তাই পরে আর সমন্বয় হবে না।" : "তাঁর সময়ের পুরোনো অর্ডারের জন্য একবার শেষ সমন্বয় হবে, এরপর আর নয়।"}`),
     both(h),
   ]);
 }

@@ -11,6 +11,7 @@ import { FigureList, FigureRow } from "@/components/ui/figure-list";
 import { Money } from "@/components/ui/money";
 import { ACK_LABEL, PROFIT_LINE_LABEL } from "@/lib/investors/labels";
 import { bn } from "@/lib/investors/contract-kinds";
+import { GoodsTable } from "@/components/investors/batch-steps";
 import { ackState } from "@/lib/investors/settlement";
 import { dhakaToday } from "@/lib/dhaka-time";
 import { statementNumber, type SettlementSnapshot } from "@/lib/investors/pool-write";
@@ -57,7 +58,7 @@ export default async function SettlementPage({ params }: {
           <CardHeader><CardTitle className="text-base">এই চক্রে</CardTitle></CardHeader>
           <CardContent>
             <FigureList>
-              <FigureRow label="ব্যবসার লাভ-লস" value={n(s.poolProfitChange)} exact signed tone={toneForBalance(n(s.poolProfitChange))} />
+              <FigureRow label={snap.periods[0]?.batch ? "চালানের লাভ-লস" : "ব্যবসার লাভ-লস"} value={n(s.poolProfitChange)} exact signed tone={toneForBalance(n(s.poolProfitChange))} />
               <FigureRow label="আগে পর্যন্ত মোট প্রাপ্য" value={n(s.previousEntitled)} exact signed />
               {n(s.refilled) > 0 && <FigureRow sub label="আগের লস পূরণ" value={n(s.refilled)} exact signed />}
               {n(s.profitPart) > 0 && <FigureRow sub label="লাভ" value={n(s.profitPart)} exact signed tone="positive" />}
@@ -89,14 +90,15 @@ export default async function SettlementPage({ params }: {
       {snap.periods.map((p) => (
         <Card key={p.from}>
           <CardHeader>
-            <CardTitle className="text-base">অনুপাত-পর্ব {bn(p.from)} – {bn(p.to)}</CardTitle>
+            <CardTitle className="text-base">{p.batch ? "চালান" : "অনুপাত-পর্ব"} {bn(p.from)} – {bn(p.to)}</CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
             <p className="text-sm text-muted-foreground">
-              তাঁর মূলধন <Money value={p.capital} exact />, সবার মোট <Money value={p.totalCapital} exact />।
-              লাভের ভাগ {p.rateOf === "TOTAL" ? "মোট লাভের" : "নিজের অংশের লাভের"} {bn(p.rateBps / 100)}%।
-              লস হলে মূলধনের অনুপাতে।
+              তাঁর মূলধন <Money value={p.capital} exact />{!p.batch && <>, সবার মোট <Money value={p.totalCapital} exact /></>}।
+              লাভের ভাগ {p.batch ? "এই চালানের লাভের" : p.rateOf === "TOTAL" ? "মোট লাভের" : "নিজের অংশের লাভের"} {bn(p.rateBps / 100)}%।
+              {p.batch ? "লস হলে পুরোটা তাঁর মূলধন থেকে।" : "লস হলে মূলধনের অনুপাতে।"}
             </p>
+            {p.goods && <GoodsTable goods={p.goods} />}
             <FigureList>
               {p.lines.map((l) => <FigureRow key={l.key} label={PROFIT_LINE_LABEL[l.key] ?? l.key} value={l.amount} exact signed />)}
               <FigureRow total label="পর্বের লাভ-লস" value={p.profit} exact signed tone={toneForBalance(p.profit)} />

@@ -8,6 +8,7 @@ import { splitByShare } from "@/lib/profit-share";
 import { ZERO, fromPaisa, sumPaisa, toPaisa } from "./paisa";
 import { poolAt, readBooks } from "./pool-data";
 import { waivedUpTo } from "./debt-view";
+import { batchShare, loadBatches } from "./batch-data";
 import { ownersDistributable } from "./owner-view";
 import {
   holdingsAt, ownerEntitlements, ownerEras, payoutByLeft, splitByHoldings, totalShares,
@@ -46,7 +47,8 @@ async function investorsUpTo(workspaceId: string, day: string): Promise<bigint> 
     where: { workspaceId, startDay: { lte: day } },
     include: { periods: { orderBy: { seq: "asc" }, include: { shares: { orderBy: { id: "asc" } } } }, contracts: true },
   });
-  let total = ZERO;
+  const batches = await loadBatches(workspaceId);
+  let total = batches ? batchShare(batches, day, batches.today) : ZERO;
   for (const pool of pools) {
     if (pool.closedDay && pool.closedDay <= day) {
       total += sumPaisa(pool.contracts.map((c) => toPaisa((c.frozenEntitled ?? 0).toString())));

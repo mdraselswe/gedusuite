@@ -15,31 +15,33 @@ export type EditableContract = {
 };
 
 /** The boxes in ৩.১৫, with their defaults filled in. */
-export function TermsBoxes({ terms, mode, setMode, fixed }: {
+export function TermsBoxes({ terms, mode, setMode, fixed, batch }: {
   terms: TermSettings; mode: PayoutMode; setMode: (m: PayoutMode) => void; fixed?: boolean;
+  /** A batch ends when its goods are sold: nothing about leaving early to set. */
+  batch?: boolean;
 }) {
   return (
     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
       <NumberBox name="settlementEveryDays" label="কত দিন পর পর হিসাব" step="1" min="7" max="366" defaultValue={terms.settlementEveryDays} required />
       <PickBox
         name="payoutMode" label="হিসাবের পর লাভ" value={mode} onChange={(e) => setMode(e.target.value as PayoutMode)}
-        options={Object.entries(PAYOUT_MODE_LABEL).map(([value, label]) => ({ value, label }))}
+        options={Object.entries(PAYOUT_MODE_LABEL).filter(([v]) => !batch || v !== "REINVEST").map(([value, label]) => ({ value, label }))}
       />
       {mode === "ACCUMULATE" && (
         <NumberBox name="payoutEveryDays" label="জমা লাভ কত দিন পর দেওয়া" step="1" defaultValue={terms.payoutEveryDays} required />
       )}
-      <NumberBox name="lockInDays" label="কত দিন টাকা তোলা যাবে না" step="1" defaultValue={terms.lockInDays} required />
-      <NumberBox name="exitNoticeDays" label="তোলার কত দিন আগে জানাতে হবে" step="1" defaultValue={terms.exitNoticeDays} required />
+      {!batch && <NumberBox name="lockInDays" label="কত দিন টাকা তোলা যাবে না" step="1" defaultValue={terms.lockInDays} required />}
+      {!batch && <NumberBox name="exitNoticeDays" label="তোলার কত দিন আগে জানাতে হবে" step="1" defaultValue={terms.exitNoticeDays} required />}
       <NumberBox name="exitPayWithinDays" label="কত দিনের মধ্যে শোধ" step="1" min="1" defaultValue={terms.exitPayWithinDays} required />
-      <PickBox
+      {!batch && <PickBox
         name="exitRoute" label="টাকা তোলার পথ" defaultValue={terms.exitRoute}
         options={[
           { value: "CASH_OR_SELL", label: "নগদে, না কুলালে মাল বেচে ধাপে ধাপে" },
           { value: "FIXED_INSTALMENTS", label: "ঠিক করা মূল্যে কিস্তিতে" },
         ]}
-      />
+      />}
       <NumberBox name="disputeDays" label="আপত্তির সময় (দিন)" step="1" min="1" max="30" defaultValue={terms.disputeDays} required />
-      {!fixed && (
+      {!fixed && !batch && (
         <NumberBox
           name="shareToleranceBps" label="অংশ বদলের সীমা (১০০ = ১%)" step="1" max="500" defaultValue={terms.shareToleranceBps} required
           hint="সই করা অংশ থেকে এর বেশি নড়লে আবার সই লাগবে"
@@ -49,7 +51,9 @@ export function TermsBoxes({ terms, mode, setMode, fixed }: {
   );
 }
 
-export function ContractForm({ slug, investorId, today, ownersCapital, others, contract, onDone }: {
+export function ContractForm({ slug, investorId, today, ownersCapital, others, contract, onDone, batchOn }: {
+  /** Whether contracts on a single batch are switched on. */
+  batchOn?: boolean;
   slug: string; investorId: string; today: string;
   /** What the owners have in the business, for the example. Null if unknown. */
   ownersCapital: number | null;
@@ -66,8 +70,10 @@ export function ContractForm({ slug, investorId, today, ownersCapital, others, c
   const [every, setEvery] = useState(t.settlementEveryDays);
   const [mode, setMode] = useState<PayoutMode>(t.payoutMode);
 
+  const batch = kind === "BATCH_MUDARABA";
   const amount = Number(capital);
-  const total = ownersCapital === null ? null : ownersCapital + others + amount;
+  // Goods of their own: nobody else's capital comes into it.
+  const total = batch ? amount : ownersCapital === null ? null : ownersCapital + others + amount;
   const example = (profit: number) => {
     if (!total || !(amount > 0) || !(Number(rate) >= 0) || Number(rate) > 100) return null;
     const mine = fromPaisa(
@@ -81,7 +87,9 @@ export function ContractForm({ slug, investorId, today, ownersCapital, others, c
     );
     return { mine, rest: profit - mine };
   };
-  const [win, lose] = [example(50000), example(-50000)];
+  const sample = batch ? Math.min(50000, Math.floor(amount / 2)) : 50000;
+  const said = bn(sample.toLocaleString("en-IN"));
+  const [win, lose] = [example(sample), example(-sample)];
   const days = Number(term);
   const dates =
     Number.isInteger(days) && days >= 7 && Number.isInteger(every) && every >= 7
@@ -100,14 +108,14 @@ export function ContractForm({ slug, investorId, today, ownersCapital, others, c
           name="kind" label="ধরন" value={kind} onChange={(e) => setKind(e.target.value)}
           hint={CONTRACT_KIND_INFO[kind as "POOL_MUDARABA"].hint}
           options={(["POOL_MUDARABA", "MUSHARAKA", "BATCH_MUDARABA"] as const).map((k) => ({
-            value: k, disabled: !CONTRACT_KIND_INFO[k].ready,
-            label: CONTRACT_KIND_INFO[k].label + (CONTRACT_KIND_INFO[k].ready ? "" : " (এখনো তৈরি হয়নি)"),
+            value: k, disabled: k === "BATCH_MUDARABA" && !batchOn && !batch,
+            label: CONTRACT_KIND_INFO[k].label + (k === "BATCH_MUDARABA" && !batchOn && !batch ? " (সেটিং থেকে চালু করুন)" : ""),
           }))}
         />
         <NumberBox name="capital" label="কত টাকা" value={capital} onChange={(e) => setCapital(e.target.value)} required />
         <NumberBox
           name="ratePercent" value={rate} onChange={(e) => setRate(e.target.value)} max="100" required
-          label={kind === "MUSHARAKA" ? "ব্যবসার মোট লাভের কত %" : "তাঁর অংশের লাভের কত %"}
+          label={kind === "MUSHARAKA" ? "ব্যবসার মোট লাভের কত %" : batch ? "চালানের লাভের কত %" : "তাঁর অংশের লাভের কত %"}
         />
         <NumberBox name="termDays" label="মেয়াদ (দিন)" step="1" min="7" value={term} onChange={(e) => setTerm(e.target.value)} required />
         {kind === "MUSHARAKA" && <TickBox name="investorWorks" label="তিনি নিজেও ব্যবসায় কাজ করবেন" defaultChecked={contract?.investorWorks} />}
@@ -116,16 +124,16 @@ export function ContractForm({ slug, investorId, today, ownersCapital, others, c
         const el = e.target as unknown as HTMLInputElement;
         if (el.name === "settlementEveryDays") setEvery(Number(el.value));
       }}>
-        <TermsBoxes terms={t} mode={mode} setMode={setMode} />
+        <TermsBoxes terms={t} mode={batch && mode === "REINVEST" ? "PAY_EACH" : mode} setMode={setMode} batch={batch} />
       </div>
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="rounded-lg bg-muted/50 p-3 text-sm">
           <p className="font-medium">উদাহরণ</p>
           {win && lose && total ? (
             <ul className="mt-1 space-y-1 text-muted-foreground">
-              <li>তাঁর অংশ {bn(((amount / total) * 100).toFixed(2))}%</li>
-              <li>৫০,০০০ লাভ হলে: তিনি {formatMoney(win.mine)}, বাকি সবাই {formatMoney(win.rest)}</li>
-              <li>৫০,০০০ লস হলে: তাঁর {formatMoney(lose.mine)}, বাকি সবার {formatMoney(lose.rest)}</li>
+              {!batch && <li>তাঁর অংশ {bn(((amount / total) * 100).toFixed(2))}%</li>}
+              <li>{batch && "চালানে "}{said} লাভ হলে: তিনি {formatMoney(win.mine)}, {batch ? "ব্যবসা" : "বাকি সবাই"} {formatMoney(win.rest)}</li>
+              <li>{batch && "চালানে "}{said} লস হলে: তাঁর {formatMoney(lose.mine)}, {batch ? "ব্যবসার" : "বাকি সবার"} {formatMoney(lose.rest)}</li>
             </ul>
           ) : (
             <p className="mt-1 text-muted-foreground">টাকার অঙ্ক দিলে এখানে লাভ-লসের উদাহরণ দেখাবে।</p>

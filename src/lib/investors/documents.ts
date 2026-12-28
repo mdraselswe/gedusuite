@@ -62,6 +62,7 @@ export async function contractPaper(
     ? sumPaisa(view.parts.filter((p) => p.contractId !== c.replacesId && p.contractId !== c.id).map((p) => view.standing.contracts.get(p.contractId)!.capital))
     : BigInt(0);
   const t = c.terms[0];
+  const batch = c.kind === "BATCH_MUDARABA";
   const i = c.investor;
   return {
     number: c.number, version: Math.max(0, ...c.documents.map((d) => d.version)) + 1, day: now.books.today, plannedDay: o.plannedDay ?? now.books.today,
@@ -72,8 +73,9 @@ export async function contractPaper(
     },
     capital: toPaisa(c.capital.toString()), rate: rateOf(c), investorWorks: c.investorWorks, termDays: c.termDays,
     terms: termSettings(t), pool: poolSettingsOf(ws.poolSettings),
-    owners: view ? view.standing.owners.capital : total, others,
-    valuation: lines.map((l) => ({ key: l.key, amount: Number(l.amount) / 100 })),
+    // Money on goods of its own has no share of the business to be measured against.
+    owners: batch ? BigInt(0) : view ? view.standing.owners.capital : total, others: batch ? BigInt(0) : others,
+    valuation: (batch ? [] : lines).map((l) => ({ key: l.key, amount: Number(l.amount) / 100 })),
     extraTerms: c.extraTerms, replacesNumber: replaces?.number ?? null,
   };
 }

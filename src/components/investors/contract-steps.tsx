@@ -7,6 +7,8 @@ import {
   cancelExitNotice, closeExit, finaliseExit, giveExitNotice, payAdvance, payExit, putMoneyToWork, reinvestProfit, settleExit, settleOverLoss,
 } from "@/server/actions/investment-pools";
 import { closeCycle, payProfit, recordAnswer, recordSent, resolveDispute } from "@/server/actions/settlements";
+import { startBatch } from "@/server/actions/investment-lots";
+import { BatchPanel, type Choice } from "@/components/investors/batch-steps";
 import { ActionForm, Fold, LongBox, NumberBox, PickBox, TextBox } from "@/components/investors/bits";
 import { CheckBoxes } from "@/components/investors/pool-forms";
 import { ShareDeal } from "@/components/investors/share-forms";
@@ -21,6 +23,8 @@ import type { CheckSheet, ContractState, SettlementLine } from "@/lib/investors/
 
 type Props = {
   slug: string; investorId: string; c: ContractCardData; s: ContractState; sheet: CheckSheet; today: string; canManage: boolean; statementTo: string | null;
+  /** What can be bought and from whom, for a batch. */
+  goods?: Choice[]; suppliers?: Choice[];
 };
 
 /** Everything that can happen to a contract once its money is in. */
@@ -39,7 +43,16 @@ export function ContractSteps(p: Props) {
           </ActionForm>
         </Fold>
       )}
-      {canManage && c.held > 0 && (c.status as string) !== "EXITING" && (
+      {s.batch && <BatchPanel slug={slug} contractId={c.id} batch={s.batch} live={s.live && canManage} goods={p.goods ?? []} suppliers={p.suppliers ?? []} />}
+      {canManage && c.held > 0 && c.kind === "BATCH_MUDARABA" && ["SIGNED", "ACTIVE"].includes(c.status) && (
+        <Fold title={`আমানতের ${bn(c.held.toLocaleString("en-IN"))} টাকা চালানে খাটানো শুরু করুন`} open>
+          <ActionForm
+            action={() => startBatch(slug, c.id)} submit="চালান শুরু করুন"
+            confirm="আজ থেকে এই টাকায় চালানের মাল কেনা যাবে, আর লাভ-লস শুধু সেই মালের।"
+          />
+        </Fold>
+      )}
+      {canManage && c.held > 0 && c.kind !== "BATCH_MUDARABA" && (c.status as string) !== "EXITING" && (
         <Fold title={`আমানতের ${bn(c.held.toLocaleString("en-IN"))} টাকা খাটানো শুরু করুন`} open>
           <ActionForm
             action={(f) => putMoneyToWork(slug, c.id, f)} submit="খাটানো শুরু করুন"
@@ -165,20 +178,20 @@ function LiveSteps({ slug, c, s, sheet }: Props) {
           )}
         </div>
       )}
-      {s.undrawn > 0 && <Reinvest {...{ slug, c, s, sheet }} />}
+      {!s.batch && s.undrawn > 0 && <Reinvest {...{ slug, c, s, sheet }} />}
       <Fold title="অগ্রিম দিন">
         <ActionForm action={(f) => payAdvance(slug, c.id, f)} submit="অগ্রিম দিন" confirm="টাকাটা ট্রেজারি থেকে বেরিয়ে যাবে।">
-          <MoneyBoxes max={s.value} />
-          <p className="text-xs text-muted-foreground">প্রাপ্য লাভের বেশি হলে বাকিটা পরের লাভ বা মূলধন থেকে কাটা হবে।</p>
+          <MoneyBoxes max={s.batch ? undefined : s.value} />
+          <p className="text-xs text-muted-foreground">{s.batch && "চলমান অর্ডারসহ আনুমানিক লাভ পর্যন্ত দেওয়া যায়। "}প্রাপ্য লাভের বেশি হলে বাকিটা পরের লাভ বা মূলধন থেকে কাটা হবে।</p>
         </ActionForm>
       </Fold>
       <Fold title="শর্ত বদলান (পরের চক্র থেকে)">
         <ActionForm action={(f) => changeTerms(slug, c.id, f)} submit="নতুন শর্ত সেভ করুন">
-          <TermsBoxes terms={c.editable.terms} mode={mode} setMode={setMode} fixed />
+          <TermsBoxes terms={c.editable.terms} mode={mode} setMode={setMode} fixed batch={!!s.batch} />
           <LongBox name="consent" label="দুই পক্ষের সম্মতি: কবে, কীভাবে" required />
         </ActionForm>
       </Fold>
-      {!s.exits.some((e) => e.status === "NOTICE" || e.status === "PAYING") && (
+      {!s.batch && !s.exits.some((e) => e.status === "NOTICE" || e.status === "PAYING") && (
         <Fold title="টাকা তোলার নোটিশ">
           <ActionForm action={(f) => giveExitNotice(slug, c.id, f)} submit="নোটিশ লিখুন">
             <div className="grid gap-3 sm:grid-cols-2">

@@ -210,6 +210,10 @@ const termsOf = (d: z.infer<typeof TermsSchema>): TermSettings => ({
   exitRoute: d.exitRoute, shareToleranceBps: d.shareToleranceBps, disputeDays: d.disputeDays,
 });
 
+/** A batch ends when its goods are gone, so there is no lock-in or notice to agree on. */
+const batchTerms = (t: TermSettings): TermSettings => ({ ...t, lockInDays: 0, exitNoticeDays: 0, exitRoute: "CASH_OR_SELL", shareToleranceBps: DEFAULT_TERMS.shareToleranceBps });
+const BATCH_REINVEST = "চালানের লাভ মূলধনে যোগ হয় না, অন্যভাবে দেওয়া বাছুন";
+
 export async function saveContract(slug: string, id: string | null, form: FormData): Promise<InvestorResult> {
   const gate = await investorGate(slug, "full");
   if (!gate.ok) return gate;
@@ -220,8 +224,15 @@ export async function saveContract(slug: string, id: string | null, form: FormDa
   if (!CONTRACT_KIND_INFO[d.kind].ready) {
     return { ok: false, error: `${CONTRACT_KIND_INFO[d.kind].label} এখনো তৈরি হয়নি`, field: "kind" };
   }
+  const batch = d.kind === "BATCH_MUDARABA";
+  if (batch) {
+    const on = await investorGate(slug, "full", "batchEnabled");
+    if (!on.ok) return { ok: false, error: "আগে সেটিং থেকে চালান মুদারাবা চালু করুন", field: "kind" };
+  }
   const bps = Math.round(d.ratePercent * 100);
-  const terms = termsOf(d);
+  const terms = batch ? batchTerms(termsOf(d)) : termsOf(d);
+  if (batch && terms.payoutMode === "REINVEST") return { ok: false, error: BATCH_REINVEST, field: "payoutMode" };
+  if (batch && d.replacesId) return { ok: false, error: "চালানের চুক্তি অন্য চুক্তির জায়গা নেয় না", field: "replacesId" };
   const start = dhakaToday();
   const broken = validateContract({
     kind: d.kind as InvestmentKind,
@@ -332,7 +343,9 @@ export async function changeTerms(slug: string, contractId: string, form: FormDa
   const effectiveDay = nextCycle(c, c.terms, c.settlements[0]?.asOfDay ?? null)?.day ?? null;
   if (!effectiveDay) return { ok: false, error: "এই চুক্তির আর কোনো চক্র বাকি নেই" };
   // Fixed for the life of the contract (৩.১৫).
-  const terms = { ...next, shareToleranceBps: c.terms[0].shareToleranceBps };
+  const batch = c.kind === "BATCH_MUDARABA";
+  if (batch && next.payoutMode === "REINVEST") return { ok: false, error: BATCH_REINVEST, field: "payoutMode" };
+  const terms = { ...(batch ? batchTerms(next) : next), shareToleranceBps: c.terms[0].shareToleranceBps };
   await prisma.$transaction(async (tx) => {
     await tx.contractTerms.create({ data: { ...terms, workspaceId: gate.workspaceId, contractId, effectiveDay, consent } });
     const number = await nextPaperNumber(tx, contractId, c.number, "ADDENDUM", "A");
@@ -380,7 +393,8 @@ export async function makeReady(slug: string, id: string, form: FormData): Promi
     if (!paper) return { ok: false, error: "চুক্তি পাওয়া যায়নি" };
     const missing = missingFields(paper);
     if (missing.length) return { ok: false, error: `এই ঘরগুলো বাকি: ${missing.join(", ")}` };
-    const problems = await problemsNow(now, null);
+    // Its figures come from its own goods, not from the state of the whole shop.
+    const problems = paper.kind === "BATCH_MUDARABA" ? [] : await problemsNow(now, null);
     if (problems.length) return { ok: false, error: problems.map((p) => p.message).join("\n") };
     const broken = validateContract({
       kind: paper.kind, capital: paper.capital, totalCapital: paper.capital + paper.owners + paper.others,

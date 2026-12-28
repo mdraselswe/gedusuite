@@ -273,7 +273,7 @@ async function assertMayBuyBack(workspaceId: string, cost: number) {
   const [treasury, earmark, suppliers, extra] = await Promise.all([
     treasuryBalance(workspaceId), investorEarmark(workspaceId), supplierDueTotal(workspaceId), extraHoldings(workspaceId),
   ]);
-  const free = round2(treasury - earmark.total - suppliers - (extra.debts ?? 0) - (extra.batchInvestors ?? 0));
+  const free = round2(treasury - earmark.total - suppliers - (extra.debts ?? 0) - Math.max(0, (extra.batchInvestors ?? 0) - earmark.batch));
   if (free < cost) {
     throw new PoolRefused(`দেনা আর investor-দের টাকা বাদে ট্রেজারিতে আছে ${Math.max(0, free).toFixed(2)}। এর বেশি দামে share ফেরত কেনা যাবে না।`);
   }

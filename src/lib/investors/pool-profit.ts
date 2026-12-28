@@ -180,6 +180,8 @@ export type PoolProfitInput = {
   tagged: readonly TaggedLine[];
   /** Profit that belongs to investors of a single batch, taken off first. */
   batchInvestors?: bigint;
+  /** How much of that makes good the owners' own negligence: theirs alone to bear. */
+  batchNegligence?: bigint;
   /** Debt a lender chose to let go of. */
   waived?: number;
 };
@@ -245,12 +247,13 @@ export function poolProfit(input: PoolProfitInput): PoolProfit {
       amount: -salaryFor(input.ownerSalaryMonthly, daysBetween(input.from, addDays(input.to ?? input.asOf, 1))),
     },
     { key: "batchInvestors", amount: -(input.batchInvestors ?? ZERO) },
+    { key: "batchNegligenceAddedBack", amount: input.batchNegligence ?? ZERO },
   ];
   const costs = sumPaisa(costLines.map((l) => l.amount));
   return {
     profit: sumPaisa(orderLines.map((l) => l.amount)) + costs,
     accrued: everyOrder + costs,
-    ownersOnly: sumPaisa(effects.map((e) => e.owners)),
+    ownersOnly: sumPaisa(effects.map((e) => e.owners)) + (input.batchNegligence ?? ZERO),
     lines: [...orderLines, ...costLines].filter((l) => l.key === "orders" || l.amount !== ZERO),
     orders: counted,
     runningOrders,
