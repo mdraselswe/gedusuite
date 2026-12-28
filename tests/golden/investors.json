@@ -1,0 +1,612 @@
+{
+  "figures": {
+    "businessProfit": {
+      "adSpend": 0,
+      "distributableProfit": 90000,
+      "distributed": 0,
+      "internalPurchaseSpend": 0,
+      "internalPurchaseTotal": 0,
+      "miscExpense": 0,
+      "netProfit": 90000,
+      "operatingExpenses": 0,
+      "orderCount": 3,
+      "prepaidExpenses": 0,
+      "revenue": 90300,
+      "stockLoss": 0,
+      "tradingProfit": 90000
+    },
+    "capital": {
+      "boostSpend": 0,
+      "businessHoldings": 324150.67,
+      "capitalSpend": 30000,
+      "customerProductSpend": 30000,
+      "internalPurchaseSpend": 0,
+      "inventoryFromCorrections": 0,
+      "inventoryInTransitUnits": 0,
+      "inventoryInTransitValue": 0,
+      "inventoryUnits": 297,
+      "inventoryValue": 29700,
+      "miscExpense": 0,
+      "netInvested": 73493.79,
+      "partnerCashInTreasury": 43493.79,
+      "salesFundedSpend": 0,
+      "supplierDue": 0,
+      "totalCapitalWithdrawn": 0,
+      "totalExpenses": 30000,
+      "totalInvested": 73493.79,
+      "totalRemaining": 43493.79,
+      "treasuryBalance": 294450.67,
+      "treasuryCapitalSpend": 30000,
+      "treasuryFundedSpend": 30000
+    },
+    "cashHeld": [],
+    "customerDue": {
+      "courierCut": 0,
+      "gross": 0,
+      "net": 0
+    },
+    "inventoryValue": {
+      "fromCorrections": 0,
+      "inTransitUnits": 0,
+      "inTransitValue": 0,
+      "saleValue": 59400,
+      "units": 297,
+      "unpricedUnits": 0,
+      "value": 29700
+    },
+    "operatingExpensesAll": {
+      "adSpend": 0,
+      "internalPurchaseSpend": 0,
+      "internalPurchaseTotal": 0,
+      "miscExpense": 0,
+      "prepaidExpenses": 0,
+      "stockLoss": 0,
+      "total": 0
+    },
+    "operatingExpensesRange": {
+      "adSpend": 0,
+      "internalPurchaseSpend": 0,
+      "internalPurchaseTotal": 0,
+      "miscExpense": 0,
+      "prepaidExpenses": 0,
+      "stockLoss": 0,
+      "total": 0
+    },
+    "overdue": [],
+    "paidNotDeposited": [],
+    "partnerBalances": {
+      "মালিক": {
+        "boostSpend": 0,
+        "capitalWithdrawn": 0,
+        "customerProductSpend": 0,
+        "depositedToTreasury": 73493.79,
+        "expenses": 0,
+        "internalPurchaseSpend": 0,
+        "invested": 0,
+        "miscExpense": 0,
+        "netCapital": 73493.79,
+        "profitWithdrawn": 0,
+        "remaining": 43493.79,
+        "treasuryCapitalRemaining": 43493.79,
+        "treasuryCapitalSpend": 30000,
+        "treasuryCapitalWithdrawn": 0,
+        "withdrawn": 0
+      }
+    },
+    "productReports": {
+      "Toy": {
+        "adjustments": [],
+        "orders": [
+          {
+            "cancelled": false,
+            "cancelledCost": 0,
+            "cogs": 100,
+            "customer": "ক্রেতা",
+            "date": "2027-07-10",
+            "netProfit": 20000,
+            "paymentStatus": "PAID",
+            "returned": 0,
+            "revenue": 20100,
+            "source": null,
+            "status": "DELIVERED",
+            "units": 1,
+            "variants": [
+              "M"
+            ]
+          }
+        ],
+        "product": {
+          "barcode": null,
+          "category": "Toys",
+          "imageUrl": null,
+          "lowStockThreshold": 0,
+          "name": "Toy",
+          "sku": null,
+          "unitsPerPack": null
+        },
+        "purchases": {
+          "quantity": 0,
+          "rows": [],
+          "spend": 0
+        },
+        "returns": [],
+        "series": [
+          {
+            "date": "2027-07-10",
+            "profit": 20000,
+            "revenue": 20100,
+            "units": 1
+          }
+        ],
+        "stock": {
+          "onHand": 297,
+          "value": 29700
+        },
+        "totals": {
+          "avgSellPrice": 20100,
+          "avgUnitCost": 100,
+          "cancelledCost": 0,
+          "cancelledOrders": 0,
+          "cancelledUnits": 0,
+          "codFeeCost": 0,
+          "cogs": 100,
+          "collectionShortfall": 0,
+          "deliveryMargin": 0,
+          "giftCost": 0,
+          "giftedCost": 0,
+          "giftedUnits": 0,
+          "grossMargin": 20000,
+          "marginPercent": 99.5,
+          "netProfit": 20000,
+          "netProfitAfterCancellations": 20000,
+          "orders": 1,
+          "packagingCost": 0,
+          "refunds": 0,
+          "revenue": 20100,
+          "unitsReturned": 0,
+          "unitsSold": 1
+        },
+        "variants": [
+          {
+            "cogs": 100,
+            "grossMargin": 20000,
+            "label": "M",
+            "netProfit": 20000,
+            "revenue": 20100,
+            "salePrice": 200,
+            "sku": null,
+            "stock": 297,
+            "unitCost": 100,
+            "unitsReturned": 0,
+            "unitsSold": 1
+          }
+        ]
+      }
+    },
+    "reportAllTime": {
+      "byDistrict": [
+        {
+          "cancelRate": 0,
+          "cancelled": 0,
+          "cancelledCost": 0,
+          "delivered": 3,
+          "district": null,
+          "inFlight": 0,
+          "orders": 3,
+          "revenue": 90300
+        }
+      ],
+      "bySource": [
+        {
+          "cancelRate": 0,
+          "cancelledCost": 0,
+          "cancelledOrders": 0,
+          "orders": 3,
+          "profit": 90000,
+          "revenue": 90300,
+          "source": null
+        }
+      ],
+      "collectedByMethod": [
+        {
+          "amount": 90300,
+          "method": "CASH",
+          "orders": 3
+        }
+      ],
+      "combos": [],
+      "kpis": {
+        "adSpend": 0,
+        "avgOrder": 30100,
+        "cancelledCost": 0,
+        "cancelledOrders": 0,
+        "internalPurchaseSpend": 0,
+        "miscExpense": 0,
+        "netProfit": 90000,
+        "operatingExpenses": 0,
+        "orders": 3,
+        "prepaidExpenses": 0,
+        "profit": 90000,
+        "profitAfterAds": 90000,
+        "revenue": 90300,
+        "stockLoss": 0
+      },
+      "partnerShares": [
+        {
+          "amount": 90000,
+          "effectivePercent": 100,
+          "name": "মালিক",
+          "percent": 100
+        }
+      ],
+      "products": [
+        {
+          "name": "Toy",
+          "profit": 90000,
+          "qty": 3,
+          "revenue": 90300
+        }
+      ],
+      "returns": {
+        "lossRate": null,
+        "lost": 0,
+        "lostCost": 0,
+        "received": 0,
+        "sentBack": 0,
+        "stillOut": 0
+      },
+      "series": [
+        {
+          "date": "2027-01-10",
+          "profit": 30000,
+          "sales": 30100
+        },
+        {
+          "date": "2027-07-10",
+          "profit": 20000,
+          "sales": 20100
+        },
+        {
+          "date": "2027-10-10",
+          "profit": 40000,
+          "sales": 40100
+        }
+      ]
+    },
+    "reportRange": {
+      "byDistrict": [
+        {
+          "cancelRate": 0,
+          "cancelled": 0,
+          "cancelledCost": 0,
+          "delivered": 1,
+          "district": null,
+          "inFlight": 0,
+          "orders": 1,
+          "revenue": 20100
+        }
+      ],
+      "bySource": [
+        {
+          "cancelRate": 0,
+          "cancelledCost": 0,
+          "cancelledOrders": 0,
+          "orders": 1,
+          "profit": 20000,
+          "revenue": 20100,
+          "source": null
+        }
+      ],
+      "collectedByMethod": [
+        {
+          "amount": 20100,
+          "method": "CASH",
+          "orders": 1
+        }
+      ],
+      "combos": [],
+      "kpis": {
+        "adSpend": 0,
+        "avgOrder": 20100,
+        "cancelledCost": 0,
+        "cancelledOrders": 0,
+        "internalPurchaseSpend": 0,
+        "miscExpense": 0,
+        "netProfit": 20000,
+        "operatingExpenses": 0,
+        "orders": 1,
+        "prepaidExpenses": 0,
+        "profit": 20000,
+        "profitAfterAds": 20000,
+        "revenue": 20100,
+        "stockLoss": 0
+      },
+      "partnerShares": [
+        {
+          "amount": 20000,
+          "effectivePercent": 100,
+          "name": "মালিক",
+          "percent": 100
+        }
+      ],
+      "products": [
+        {
+          "name": "Toy",
+          "profit": 20000,
+          "qty": 1,
+          "revenue": 20100
+        }
+      ],
+      "returns": {
+        "lossRate": null,
+        "lost": 0,
+        "lostCost": 0,
+        "received": 0,
+        "sentBack": 0,
+        "stillOut": 0
+      },
+      "series": [
+        {
+          "date": "2027-07-10",
+          "profit": 20000,
+          "sales": 20100
+        }
+      ]
+    },
+    "stock": {
+      "Toy / [{\"name\":\"Size\",\"value\":\"M\"}]": 297
+    },
+    "supplierDues": [],
+    "treasuryBalance": 294450.67
+  },
+  "owners": {
+    "profit": {
+      "revenue": 90300,
+      "orderCount": 3,
+      "tradingProfit": 90000,
+      "adSpend": 0,
+      "internalPurchaseSpend": 0,
+      "internalPurchaseTotal": 0,
+      "miscExpense": 0,
+      "stockLoss": 0,
+      "prepaidExpenses": 0,
+      "operatingExpenses": 0,
+      "netProfit": 90000,
+      "distributed": 0,
+      "distributableProfit": 90000
+    },
+    "investorShare": 29343.12,
+    "limit": 50656.88,
+    "distributable": 50656.88
+  },
+  "people": [
+    {
+      "name": "আব্দুর রহমান",
+      "badges": [
+        "মুদারাবা"
+      ],
+      "owed": 200000,
+      "net": 28272.15,
+      "working": 200000,
+      "history": [
+        [
+          "2027-01-01",
+          "CONTRACT_START",
+          null,
+          0
+        ],
+        [
+          "2027-01-01",
+          "HELD_IN",
+          200000,
+          0
+        ],
+        [
+          "2027-01-01",
+          "CAPITAL_IN",
+          200000,
+          200000
+        ],
+        [
+          "2027-04-01",
+          "PROFIT",
+          10969.17,
+          210969.17
+        ],
+        [
+          "2027-04-02",
+          "PROFIT_PAID",
+          -10969.17,
+          200000
+        ],
+        [
+          "2027-06-30",
+          "LOSS",
+          -2677.42,
+          197322.58
+        ],
+        [
+          "2027-09-28",
+          "PROFIT",
+          5354.84,
+          202677.42
+        ],
+        [
+          "2027-09-29",
+          "PROFIT_PAID",
+          -2677.42,
+          200000
+        ],
+        [
+          "2027-12-27",
+          "PROFIT",
+          14625.56,
+          214625.56
+        ],
+        [
+          "2027-12-28",
+          "PROFIT_PAID",
+          -14625.56,
+          200000
+        ]
+      ]
+    },
+    {
+      "name": "বিলকিস",
+      "badges": [
+        "মুদারাবা · শেষ"
+      ],
+      "owed": 0,
+      "net": 1070.97,
+      "working": 0,
+      "history": [
+        [
+          "2027-04-02",
+          "CONTRACT_START",
+          null,
+          0
+        ],
+        [
+          "2027-04-02",
+          "HELD_IN",
+          100000,
+          0
+        ],
+        [
+          "2027-04-02",
+          "CAPITAL_IN",
+          100000,
+          100000
+        ],
+        [
+          "2027-07-01",
+          "LOSS",
+          -2677.42,
+          97322.58
+        ],
+        [
+          "2027-09-29",
+          "REFILL",
+          2677.42,
+          100000
+        ],
+        [
+          "2027-09-29",
+          "PROFIT",
+          1070.97,
+          101070.97
+        ],
+        [
+          "2027-09-30",
+          "EXIT_NOTICE",
+          null,
+          101070.97
+        ],
+        [
+          "2027-09-30",
+          "EXIT_VALUE",
+          101070.97,
+          101070.97
+        ],
+        [
+          "2027-09-30",
+          "EXIT_PAID",
+          -101070.97,
+          0
+        ],
+        [
+          "2027-09-30",
+          "CONTRACT_END",
+          null,
+          0
+        ]
+      ]
+    }
+  ],
+  "settlements": [
+    [
+      "KT-INV-2027-001",
+      1,
+      "2027-04-01",
+      30000,
+      10969.17,
+      0,
+      10969.17,
+      0,
+      10969.17,
+      210969.17
+    ],
+    [
+      "KT-INV-2027-001",
+      2,
+      "2027-06-30",
+      20000,
+      8291.75,
+      0,
+      0,
+      -2677.42,
+      0,
+      197322.58
+    ],
+    [
+      "KT-INV-2027-002",
+      1,
+      "2027-07-01",
+      -10000,
+      -2677.42,
+      0,
+      0,
+      -2677.42,
+      0,
+      97322.58
+    ],
+    [
+      "KT-INV-2027-001",
+      3,
+      "2027-09-28",
+      40000,
+      13646.59,
+      0,
+      5354.84,
+      0,
+      2677.42,
+      202677.42
+    ],
+    [
+      "KT-INV-2027-002",
+      2,
+      "2027-09-29",
+      10000,
+      1070.97,
+      2677.42,
+      1070.97,
+      0,
+      1070.97,
+      101070.97
+    ],
+    [
+      "KT-INV-2027-002",
+      3,
+      "2027-09-30",
+      10000,
+      1070.97,
+      0,
+      0,
+      0,
+      1070.97,
+      101070.97
+    ],
+    [
+      "KT-INV-2027-001",
+      4,
+      "2027-12-27",
+      80000,
+      28272.15,
+      0,
+      14625.56,
+      0,
+      14625.56,
+      214625.56
+    ]
+  ]
+}
