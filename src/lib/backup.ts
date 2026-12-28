@@ -3,6 +3,12 @@ import { computeOrderTotals } from "@/lib/orders";
 import { treasuryBalance } from "@/lib/finance";
 import type { BackupSummary } from "@/lib/google";
 import { round2 } from "@/lib/money";
+import {
+  clearInvestorTables,
+  insertInvestorTables,
+  readInvestorTables,
+  validInvestorTxnIds,
+} from "@/lib/investors/backup";
 
 export const SNAPSHOT_VERSION = 1;
 
@@ -104,6 +110,7 @@ export async function buildSnapshot(workspaceId: string): Promise<Snapshot> {
   // the difference entries a second time.
   const courierPayouts = await prisma.courierPayout.findMany({ where: { workspaceId } });
   const outsideParcels = await prisma.outsideParcel.findMany({ where: { workspaceId } });
+  const investorTables = await readInvestorTables(workspaceId);
 
   // JSON.stringify serializes Prisma Decimal → numeric string and Date → ISO,
   // both of which Prisma accepts back as inputs on restore.
@@ -133,6 +140,7 @@ export async function buildSnapshot(workspaceId: string): Promise<Snapshot> {
     outsideParcels,
     comboSets,
     comboItems,
+    ...investorTables,
   } as unknown as Snapshot["tables"];
 
   return {
@@ -250,6 +258,7 @@ export async function restoreSnapshot(
   const validTxnIds = new Set(partnerTxns.map((x) => x.id as string));
   const courierPayouts = force(rows("courierPayouts"));
   const validPayoutIds = new Set(courierPayouts.map((p) => p.id as string));
+  const investorTxnIds = validInvestorTxnIds(t);
   const treasuryEntries = force(rows("treasuryEntries")).map(
     (e) =>
       ({
@@ -261,6 +270,7 @@ export async function restoreSnapshot(
           : null,
         boostSpendId: validBoostSpendIds.has(e.boostSpendId as string) ? e.boostSpendId : null,
         courierPayoutId: validPayoutIds.has(e.courierPayoutId as string) ? e.courierPayoutId : null,
+        investorTxnId: investorTxnIds.has(e.investorTxnId as string) ? e.investorTxnId : null,
       }) as Row,
   );
   const orders = force(rows("orders")).map(
@@ -293,6 +303,8 @@ export async function restoreSnapshot(
         await tx.orderItem.deleteMany({ where: { order: { workspaceId } } });
         await tx.order.deleteMany({ where: { workspaceId } });
         await tx.treasuryEntry.deleteMany({ where: { workspaceId } });
+        // After the treasury, whose entries point at investor transactions.
+        await clearInvestorTables(tx, workspaceId);
         await tx.partnerTxn.deleteMany({ where: { workspaceId } });
         await tx.profitDistribution.deleteMany({ where: { workspaceId } });
         await tx.partner.deleteMany({ where: { workspaceId } });
@@ -356,6 +368,8 @@ export async function restoreSnapshot(
       await insert("internalPurchases", tx.internalPurchase, internalPurchases);
       await insert("partnerTxns", tx.partnerTxn, partnerTxns);
       await insert("orders", tx.order, orders);
+      // Before the treasury: the entry for investor money points at its row.
+      await insertInvestorTables(tx, workspaceId, t, { userIds }, insert);
       // After orders: an order's deposit points at the order it banked.
       await insert("treasuryEntries", tx.treasuryEntry, treasuryEntries);
       await insert("orderItems", tx.orderItem, orderItems);

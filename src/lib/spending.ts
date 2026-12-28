@@ -371,6 +371,8 @@ export async function spendingForRange(
         internalPurchaseId: null,
         distributionId: null,
         boostSpendId: null,
+        // Paying an investor is not something the shop spent money on.
+        investorTxnId: null,
       },
       orderBy: { date: "asc" },
     }),

@@ -118,6 +118,7 @@ export async function deleteTreasuryEntry(
       distributionId: true,
       boostSpendId: true,
       courierPayoutId: true,
+      investorTxnId: true,
     },
   });
   if (!entry) return { ok: false, error: "Entry not found" };
@@ -174,6 +175,13 @@ export async function deleteTreasuryEntry(
   // Serializable and inside the transaction for the same reason the create
   // path is: two deletions at the same moment would otherwise both read a
   // balance that only covers one of them.
+  if (entry.investorTxnId) {
+    return {
+      ok: false,
+      error: "This entry is an investor's money — it can only be changed from the Investors page",
+    };
+  }
+
   try {
     await runSerializable(async (tx) => {
       if (entry.type === "IN") {
