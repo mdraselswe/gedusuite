@@ -61,6 +61,14 @@ export async function contractPaper(
   const others = view
     ? sumPaisa(view.parts.filter((p) => p.contractId !== c.replacesId && p.contractId !== c.id).map((p) => view.standing.contracts.get(p.contractId)!.capital))
     : BigInt(0);
+  const inPool = view ? sumPaisa(view.parts.map((p) => view.standing.contracts.get(p.contractId)!.capital)) : BigInt(0);
+  const owners = view ? view.standing.owners.capital : total;
+  // The lines have to come to the figure under them: whatever the ledger and
+  // the shelf disagree by, and the part being taken over, are lines too.
+  const gaps = view ? [
+    { key: "booksGap", amount: owners + inPool - total },
+    { key: "replacedPart", amount: others - inPool },
+  ].filter((l) => l.amount !== BigInt(0)) : [];
   const t = c.terms[0];
   const batch = c.kind === "BATCH_MUDARABA";
   const i = c.investor;
@@ -74,8 +82,8 @@ export async function contractPaper(
     capital: toPaisa(c.capital.toString()), rate: rateOf(c), investorWorks: c.investorWorks, termDays: c.termDays,
     terms: termSettings(t), pool: poolSettingsOf(ws.poolSettings),
     // Money on goods of its own has no share of the business to be measured against.
-    owners: batch ? BigInt(0) : view ? view.standing.owners.capital : total, others: batch ? BigInt(0) : others,
-    valuation: (batch ? [] : lines).map((l) => ({ key: l.key, amount: Number(l.amount) / 100 })),
+    owners: batch ? BigInt(0) : owners, others: batch ? BigInt(0) : others,
+    valuation: (batch ? [] : [...lines, ...gaps]).map((l) => ({ key: l.key, amount: Number(l.amount) / 100 })),
     extraTerms: c.extraTerms, replacesNumber: replaces?.number ?? null,
   };
 }

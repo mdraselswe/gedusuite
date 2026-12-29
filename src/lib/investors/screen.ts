@@ -5,12 +5,15 @@ import { rateOf } from "./contract-rules";
 import type { Rate } from "./entitlement";
 import { shareMoves } from "./owner-shares";
 import { holdingsNow, totalShares } from "./shares";
-import { exitDue, grossValuation, heldTotal, openQuestions, reconcileNow, valuationFacts } from "./pool-data";
+import { advanceRoom, exitDue, grossValuation, heldTotal, openQuestions, reconcileNow, valuationFacts } from "./pool-data";
 import { shareBps, totalClaimBps, valuationLines } from "./pool-valuation";
 import { batchAt } from "./batch-data";
 import { batchScreen } from "./batch-cycle";
-import { dueCycle, problemsNow, type ContractForCycle, type PoolNowData } from "./pool-write";
-import { ackState, payableNow, silentFrom, type AckState } from "./settlement";
+import { dhakaDayKey } from "@/lib/dhaka-time";
+import { variantFullName } from "@/lib/variants";
+import { fixableEntries } from "./pool-guards";
+import { dueCycle, exitCash, problemsNow, type ContractForCycle, type PoolNowData } from "./pool-write";
+import { ackState, payableNow, silentFrom, termsOn, type AckState } from "./settlement";
 
 /**
  * The pool's figures as plain numbers, for the screens. Nothing is decided
@@ -87,6 +90,7 @@ export async function poolScreen(now: PoolNowData) {
       return o ? [{ id, label: `#${o.orderNo ?? ""} ${o.customer?.name ?? ""}`.trim() }] : [];
     });
   const r = view ? reconcileNow(view, now.extra) : null;
+  const marks = view ? await markable(now) : null;
   return {
     running: !!view,
     startDay: view?.pool.startDay ?? null,
@@ -106,6 +110,9 @@ export async function poolScreen(now: PoolNowData) {
       ownersBps: shareBps(toPaisa(row.ownersCapital.toString()), toPaisa(row.ownersCapital.toString()) + sumPaisa(row.shares.map((s) => toPaisa(s.capital.toString())))),
       running: profit.runningOrders,
     })),
+    /** Wrong entries a correction could name, and what may be marked as bought from the owner. */
+    fixable: q?.untagged.length ? await fixableEntries(now.workspaceId) : [],
+    marks,
     untagged: (q?.untagged ?? []).map((e) => ({ id: e.id, day: e.day, type: e.type, amount: e.amount, source: e.source })),
     needsDate: named(q?.needsDate ?? []),
     courierLate: named(q?.courierLate ?? []),
@@ -119,11 +126,45 @@ export async function poolScreen(now: PoolNowData) {
     })),
   };
 }
+/** Spending since the pool opened: what could be marked, what is, and big things written off at once. */
+async function markable(now: PoolNowData) {
+  const { books, workspaceId, view } = now;
+  const after = (r: { createdAt: Date }) => r.createdAt > view!.pool.createdAt;
+  const goods = await prisma.purchase.findMany({
+    where: { workspaceId, id: { in: books.purchases.filter(after).map((p) => p.id) } },
+    select: { id: true, productVariant: { select: { attributes: true, product: { select: { name: true } } } } },
+  });
+  const nameOf = new Map(goods.map((g) => [g.id, variantFullName(g.productVariant.product.name, g.productVariant.attributes)]));
+  const rows = [
+    ...books.purchases.filter(after).map((p) => ({ entity: "PURCHASE", id: p.id, date: p.date, name: nameOf.get(p.id) ?? "মাল", amount: round2(Number(p.unitCost) * p.quantity) })),
+    ...books.internals.filter(after).map((p) => ({ entity: "INTERNAL_PURCHASE", id: p.id, date: p.date, name: p.itemName, amount: round2(Number(p.cost) * p.quantity) })),
+    ...books.boosts.filter(after).map((p) => ({ entity: "BOOST", id: p.id, date: p.date, name: "বিজ্ঞাপন", amount: Number(p.amount) })),
+  ].map(({ date, ...x }) => ({ ...x, day: dhakaDayKey(date) })).sort((a, b) => (a.day < b.day ? 1 : -1));
+  const tagOf = new Map(books.tags.map((t) => [`${t.entity}:${t.entityId}`, t]));
+  // One thing bought in pieces, or under another heading, is still one thing.
+  const big = new Map<string, { name: string; amount: number }>();
+  for (const p of books.internals) {
+    if (!after(p) || p.spreadMonths || ["PACKAGING_MATERIAL", "FACEBOOK_ADS", "ONLINE_ADVERTISING", "WEBSITE_HOSTING", "UTILITIES"].includes(p.category)) continue;
+    const name = p.itemName.trim();
+    const key = `${name.toLowerCase()}|${dhakaDayKey(p.date).slice(0, 7)}`;
+    big.set(key, { name, amount: round2((big.get(key)?.amount ?? 0) + Number(p.cost) * p.quantity) });
+  }
+  return {
+    rows: rows.filter((r) => !tagOf.has(`${r.entity}:${r.id}`)).slice(0, 200),
+    marked: rows.flatMap((r) => {
+      const t = tagOf.get(`${r.entity}:${r.id}`);
+      return t ? [{ ...r, kind: t.kind as string, marketPrice: t.marketPrice }] : [];
+    }),
+    big: [...big.values()].filter((x) => x.amount >= Number(view!.pool.equipmentSpreadMin)),
+  };
+}
+
 export type PoolScreen = Awaited<ReturnType<typeof poolScreen>>;
 
 export type SettlementLine = {
   id: string; cycle: number; day: string; change: number; due: number; paid: number;
   state: AckState; silentFrom: string | null; payable: number; latest: boolean;
+  sentDay: string | null; late: { day: string; note: string } | null;
 };
 
 /** One contract's live figures and what can be done with it next. */
@@ -151,8 +192,12 @@ export async function contractState(now: PoolNowData, c: ContractForCycle) {
       id: s.id, cycle: s.cycle, day: s.asOfDay, change: round2(Number(s.entitled) - Number(s.previousEntitled)), due: Number(s.due), paid,
       state: ackState(s.ack, now.books.today), silentFrom: s.ack ? silentFrom(s.ack.sentDay, s.ack.disputeDays) : null,
       payable: i === 0 && live ? Math.min(fromPaisa(allowed), fromPaisa(at!.undrawn)) : 0, latest: i === 0,
+      sentDay: s.ack?.sentDay ?? null, late: s.ack?.lateDay ? { day: s.ack.lateDay, note: s.ack.lateNote ?? "" } : null,
     };
   });
+  const signedPapers = new Set(
+    (await prisma.contractDocument.findMany({ where: { contractId: c.id, kind: "ADDENDUM", status: "SIGNED" }, select: { id: true } })).map((d) => d.id),
+  );
   const cycle = live ? dueCycle(c, now.books.today) : null;
   return {
     live,
@@ -160,6 +205,11 @@ export async function contractState(now: PoolNowData, c: ContractForCycle) {
     /** Profit so far with orders still on their way counted as if they arrive. Owed to nobody. */
     estimate: live ? fromPaisa(mine ? mine.accrued : (now.view!.accrued.get(c.id) ?? ZERO)) : 0,
     entitled: at ? fromPaisa(at.total) : 0,
+    /** The most an advance can be today. A batch works its own out. */
+    advance: live && !mine && now.view ? fromPaisa(advanceRoom(now.view, c.id)) : null,
+    exitRoute: termsOn(c.terms as unknown as { effectiveDay: string | null; exitRoute: string }[], now.books.today).exitRoute,
+    /** Their part of the cash there is, among everybody leaving. */
+    exitCash: exitCash(now, c.id),
     ownersUndrawn: now.view ? fromPaisa(now.view.standing.owners.undrawn) : 0,
     whole: round2(Object.values(capitalOf(now)).reduce((a, b) => a + b, 0)),
     rate: now.view?.parts.find((p) => p.contractId === c.id)?.rate ?? rateOf(c),
@@ -170,7 +220,7 @@ export async function contractState(now: PoolNowData, c: ContractForCycle) {
     settlements: lines,
     exits: exits.map((e) => ({
       id: e.id, status: e.status, partial: e.partialAmount === null ? null : Number(e.partialAmount), noticeDay: e.noticeDay, readyDay: e.readyDay,
-      ready: now.books.today >= e.readyDay, route: e.route, valueDay: e.valueDay, value: e.value === null ? null : Number(e.value),
+      ready: now.books.today >= e.readyDay, route: e.route, agreedRoute: e.agreedRoute, routeSigned: !!e.routePaperId && signedPapers.has(e.routePaperId), valueDay: e.valueDay, value: e.value === null ? null : Number(e.value),
       adjustment: e.finalAdjustment === null ? null : Number(e.finalAdjustment), finalised: !!e.finalisedDay,
       left: e.value === null || e.partialAmount !== null ? 0 : exitDue(now.books, c.id),
     })),

@@ -218,7 +218,7 @@ export function easeMusharakaRates(
     const rate: Rate = { of: "TOTAL", bps: Number((BigInt(p.rate.bps) * target) / now) };
     return { ...p, rate };
   });
-  return { parts: eased, changed: true };
+  return { parts: eased, changed: eased.some((p, i) => p.rate.bps !== parts[i].rate.bps) };
 }
 
 /** A share of the pool in basis points, for people: 73.13% is 7313. */

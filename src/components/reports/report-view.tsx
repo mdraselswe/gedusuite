@@ -66,7 +66,10 @@ export function ReportView({
   workspaceName,
   logoUrl,
   untaggedOrders,
+  investorShare = 0,
 }: {
+  /** The investors' part of this period, taken off before the owners divide it. */
+  investorShare?: number;
   slug: string;
   report: Report;
   from: string;
@@ -629,6 +632,11 @@ export function ReportView({
             <CardTitle className="text-base">
               Partner profit share — what this period earned
             </CardTitle>
+            {investorShare !== 0 && (
+              <p className="text-xs text-muted-foreground">
+                Investors&apos; part <Money value={investorShare} /> taken off first
+              </p>
+            )}
           </CardHeader>
           <CardContent>
             <DataTable

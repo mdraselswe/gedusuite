@@ -59,6 +59,20 @@ async function investorsUpTo(workspaceId: string, day: string): Promise<bigint> 
   return total;
 }
 
+/** The investors' part of what a stretch of days made. Nothing without investors. */
+export async function investorsDuring(workspaceId: string, from: string, to: string): Promise<number> {
+  const [pools, batches] = await Promise.all([
+    prisma.investmentPool.count({ where: { workspaceId } }),
+    prisma.investmentContract.count({ where: { workspaceId, kind: "BATCH_MUDARABA" } }),
+  ]);
+  if (!pools && !batches) return 0;
+  const today = dhakaToday();
+  const end = to > today ? today : to;
+  if (from > end) return 0;
+  const [until, before] = await Promise.all([investorsUpTo(workspaceId, end), from ? investorsUpTo(workspaceId, dayBefore(from)) : ZERO]);
+  return fromPaisa(until - before);
+}
+
 export type OwnerBook = {
   people: { id: string; name: string; phone: string | null; partnerId: string | null; userId: string | null; investorId: string | null }[];
   moves: ShareMove[];
@@ -164,11 +178,13 @@ async function rangeParts(workspaceId: string, book: OwnerBook, amount: bigint, 
   const inside = book.eras.filter((e) => e.from <= to && (e.to === null || e.to >= from));
   const out = new Map<string, bigint>();
   let gone = ZERO;
-  let last = inside.length > 1 ? await profitUpTo(workspaceId, dayBefore(from)) : ZERO;
+  /** What the owners had made by a day: the profit, less the investors' part. */
+  const theirs = async (day: string) => (await profitUpTo(workspaceId, day)) - (await investorsUpTo(workspaceId, day));
+  let last = inside.length > 1 && from ? await theirs(dayBefore(from)) : ZERO;
   for (const [i, e] of inside.entries()) {
     let part = amount - gone;
     if (i < inside.length - 1) {
-      const until = await profitUpTo(workspaceId, e.to!);
+      const until = await theirs(e.to!);
       part = until - last;
       last = until;
     }

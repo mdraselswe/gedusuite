@@ -192,6 +192,7 @@ export function DocSheets({ doc, draft, filename }: { doc: Doc; draft?: boolean;
       >
         {doc.blocks.map((b, i) => <div key={i}><BlockView b={b} /></div>)}
       </div>
+      <div className="paper-print">
       <PrintSheetView filename={filename} widthMm={PAGE.w} heightMm={PAGE.h}>
         {doc.cover && (
           <div data-sheet-frame>
@@ -232,6 +233,7 @@ export function DocSheets({ doc, draft, filename }: { doc: Doc; draft?: boolean;
           </div>
         ))}
       </PrintSheetView>
+      </div>
     </>
   );
 }

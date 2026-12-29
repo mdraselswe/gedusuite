@@ -51,9 +51,11 @@ export function TermsBoxes({ terms, mode, setMode, fixed, batch }: {
   );
 }
 
-export function ContractForm({ slug, investorId, today, ownersCapital, others, contract, onDone, batchOn }: {
+export function ContractForm({ slug, investorId, today, ownersCapital, others, contract, onDone, batchOn, musharakaOn }: {
   /** Whether contracts on a single batch are switched on. */
   batchOn?: boolean;
+  /** Whether partnership and shares are switched on. */
+  musharakaOn?: boolean;
   slug: string; investorId: string; today: string;
   /** What the owners have in the business, for the example. Null if unknown. */
   ownersCapital: number | null;
@@ -71,6 +73,7 @@ export function ContractForm({ slug, investorId, today, ownersCapital, others, c
   const [mode, setMode] = useState<PayoutMode>(t.payoutMode);
 
   const batch = kind === "BATCH_MUDARABA";
+  const off = (k: string) => k !== contract?.kind && ((k === "BATCH_MUDARABA" && !batchOn) || (k === "MUSHARAKA" && !musharakaOn));
   const amount = Number(capital);
   // Goods of their own: nobody else's capital comes into it.
   const total = batch ? amount : ownersCapital === null ? null : ownersCapital + others + amount;
@@ -108,8 +111,8 @@ export function ContractForm({ slug, investorId, today, ownersCapital, others, c
           name="kind" label="ধরন" value={kind} onChange={(e) => setKind(e.target.value)}
           hint={CONTRACT_KIND_INFO[kind as "POOL_MUDARABA"].hint}
           options={(["POOL_MUDARABA", "MUSHARAKA", "BATCH_MUDARABA"] as const).map((k) => ({
-            value: k, disabled: k === "BATCH_MUDARABA" && !batchOn && !batch,
-            label: CONTRACT_KIND_INFO[k].label + (k === "BATCH_MUDARABA" && !batchOn && !batch ? " (সেটিং থেকে চালু করুন)" : ""),
+            value: k, disabled: off(k),
+            label: CONTRACT_KIND_INFO[k].label + (off(k) ? " (সেটিং থেকে চালু করুন)" : ""),
           }))}
         />
         <NumberBox name="capital" label="কত টাকা" value={capital} onChange={(e) => setCapital(e.target.value)} required />
@@ -159,7 +162,11 @@ export type InvestorDetails = {
   name: string; phone: string | null; statementTo: string | null; nomineeName: string | null;
   nomineeRelation: string | null; notes: string | null;
   fatherName: string | null; address: string | null; nationalId: string | null;
+  /** Stored, but today's key can't open it. */
+  lost?: { fatherName: boolean; address: boolean; nationalId: boolean };
 };
+
+const LOST = "আগের লেখা পড়া যাচ্ছে না (চাবি বদলেছে)। খালি রাখলে আগেরটাই থাকবে, নতুন লিখলে বদলাবে।";
 
 export function InvestorBoxes({ v }: { v?: InvestorDetails }) {
   return (
@@ -167,9 +174,9 @@ export function InvestorBoxes({ v }: { v?: InvestorDetails }) {
       <TextBox name="name" label="নাম" defaultValue={v?.name} required />
       <TextBox name="phone" label="ফোন" defaultValue={v?.phone ?? ""} />
       <TextBox name="statementTo" label="হিসাব পাঠানোর নম্বর বা ইমেইল" defaultValue={v?.statementTo ?? ""} />
-      <TextBox name="fatherName" label="পিতা বা মাতার নাম" defaultValue={v?.fatherName ?? ""} />
-      <TextBox name="nationalId" label="পরিচয়পত্রের নম্বর" defaultValue={v?.nationalId ?? ""} autoComplete="off" />
-      <TextBox name="address" label="ঠিকানা" defaultValue={v?.address ?? ""} />
+      <TextBox name="fatherName" label="পিতা বা মাতার নাম" defaultValue={v?.fatherName ?? ""} hint={v?.lost?.fatherName ? LOST : undefined} />
+      <TextBox name="nationalId" label="পরিচয়পত্রের নম্বর" defaultValue={v?.nationalId ?? ""} autoComplete="off" hint={v?.lost?.nationalId ? LOST : undefined} />
+      <TextBox name="address" label="ঠিকানা" defaultValue={v?.address ?? ""} hint={v?.lost?.address ? LOST : undefined} />
       <TextBox name="nomineeName" label="মনোনীত ব্যক্তি" defaultValue={v?.nomineeName ?? ""} />
       <TextBox name="nomineeRelation" label="সম্পর্ক" defaultValue={v?.nomineeRelation ?? ""} />
       <LongBox name="notes" label="নোট" defaultValue={v?.notes ?? ""} />

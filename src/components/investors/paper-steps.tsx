@@ -3,19 +3,16 @@
 import Link from "next/link";
 import { makeReady, signPaper } from "@/server/actions/investors";
 import { ActionForm, Fold, TextBox, TickBox } from "@/components/investors/bits";
-import { useRouter } from "@/lib/live-router";
 import { bn } from "@/lib/investors/contract-kinds";
 import type { Business, DocumentKind } from "@/lib/investors/document";
 
 export function ReadyForm({ slug, contractId, business, today, first }: {
   slug: string; contractId: string; business: Business; today: string; first: boolean;
 }) {
-  const router = useRouter();
   return (
     <ActionForm
       action={(f) => makeReady(slug, contractId, f)} submit="সইয়ের জন্য তৈরি করুন"
       confirm="চুক্তিপত্রের লেখা তালাবদ্ধ হবে। পরে কিছু বদলাতে হলে নতুন সংস্করণে আবার সই লাগবে।"
-      done={() => router.refresh()}
     >
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         <TextBox name="signer" label="ব্যবসার পক্ষে কে সই করবেন" defaultValue={business.signer} required />

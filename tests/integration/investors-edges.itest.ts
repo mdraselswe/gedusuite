@@ -240,9 +240,10 @@ describe("money in, and the way out", () => {
   it("an advance comes off what is earned next", async () => {
     const a = await shop.join("ক", 200000);
     onDay("2027-01-10");
+    const order = await shop.sell("2027-01-10", 30000, false);
     must(await pools.payAdvance(shop.slug, a.id, fd({ amount: 5000, date: "2027-01-10", requestKey: key() })));
     expect(await shop.at(a.id)).toMatchObject({ capital: 195000, undrawn: 0 });
-    await shop.sell("2027-01-10", 30000);
+    await shop.finish(order, 30100);
     expect(await shop.at(a.id)).toMatchObject({ capital: 200000, undrawn: 5969.17 });
     await agrees();
   });
@@ -253,6 +254,7 @@ describe("money in, and the way out", () => {
     const o = await shop.sell("2027-01-10", 20000);
     onDay("2027-01-20");
     const exit = await exitOf(a.id);
+    await shop.agreeRoute(exit, "INSTALMENTS");
     must(await leave(exit, { route: "INSTALMENTS" }));
     expect((await investorEarmark(shop.ws)).exitDue).toBe(207312.78);
     const pay = (amount: number) => pools.payExit(shop.slug, exit, fd({ amount, date: "2027-01-20", requestKey: key() }));

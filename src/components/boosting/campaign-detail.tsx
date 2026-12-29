@@ -15,6 +15,7 @@ import {
   updateDailySpend,
 } from "@/server/actions/boosting";
 import { submitOrQueue } from "@/lib/offline-queue";
+import { askEarmark } from "@/components/investors/ask-earmark";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -573,13 +574,16 @@ function AdSetCard({
     e.preventDefault();
     setAdding(true);
     const fd = new FormData(e.currentTarget);
-    const res = await submitOrQueue("boostSpend.create", slug, {
-      adSetId: adSet.id,
-      fundingSource,
-      paidByPartnerId: fundingPartnerField(fundingSource, paidByPartnerId),
-      ...(Object.fromEntries(fd.entries()) as Record<string, unknown>),
-    });
+    const res = await askEarmark(fd, (f) =>
+      submitOrQueue("boostSpend.create", slug, {
+        adSetId: adSet.id,
+        fundingSource,
+        paidByPartnerId: fundingPartnerField(fundingSource, paidByPartnerId),
+        ...(Object.fromEntries(f.entries()) as Record<string, unknown>),
+      }),
+    );
     setAdding(false);
+    if (!res) return;
     if (!res.ok) return toast.error(res.error ?? "Failed");
     toast.success(
       "queued" in res && res.queued ? "Saved offline — will sync when online" : "Spend added",
@@ -608,8 +612,9 @@ function AdSetCard({
     fd.set("note", editSpendNote);
     fd.set("fundingSource", editFundingSource);
     fd.set("paidByPartnerId", fundingPartnerField(editFundingSource, editPaidByPartnerId));
-    const res = await updateDailySpend(slug, editingSpend.id, fd);
+    const res = await askEarmark(fd, (f) => updateDailySpend(slug, editingSpend.id, f));
     setSavingSpend(false);
+    if (!res) return;
     if (!res.ok) return toast.error(res.error ?? "Failed");
     toast.success("Spend updated");
     setEditingSpend(null);

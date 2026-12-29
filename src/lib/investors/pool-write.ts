@@ -7,11 +7,12 @@ import { computeOrderTotals } from "@/lib/orders";
 import { round2 } from "@/lib/money";
 import { businessOf, nextPaperNumber, storePaper } from "./documents";
 import { ratePaper, statementPaper } from "./papers";
-import { ZERO, fromPaisa, sumPaisa, toPaisa } from "./paisa";
+import { ZERO, fromPaisa, maxPaisa, minPaisa, sumPaisa, toPaisa } from "./paisa";
 import { addDays } from "./contract-rules";
 import {
   flows,
   grossValuation,
+  heldTotal,
   openPool,
   openQuestions,
   poolAt,
@@ -28,7 +29,7 @@ import {
 import { valuationBlockers, valuationLines } from "./pool-valuation";
 import { PoolRefused, nextPeriod, type NextPeriod, type PoolChange } from "./pool-change";
 import { poolStamp } from "./owner-view";
-import { nextCycle, schedule, settle, termsOn, type TermsRow } from "./settlement";
+import { fairCash, nextCycle, schedule, settle, termsOn, type CashClaim, type TermsRow } from "./settlement";
 import { extraHoldings } from "./extra-holdings";
 import { batchCash } from "./batch-data";
 
@@ -60,7 +61,7 @@ export type PoolNowData = {
 };
 
 export async function readPoolNow(workspaceId: string): Promise<PoolNowData> {
-  const stamp = await prisma.$transaction((tx) => poolStamp(tx, workspaceId));
+  const stamp = await poolStamp(prisma, workspaceId);
   const pool = await openPool(workspaceId);
   const [books, extra] = await Promise.all([readBooks(workspaceId, pool), extraHoldings(workspaceId)]);
   const view = pool ? await poolAt(books, pool, books.today) : null;
@@ -134,7 +135,8 @@ export async function poolTx<T>(now: PoolNowData, work: (tx: Prisma.TransactionC
     if ((await poolStamp(tx, now.workspaceId)) !== now.stamp) throw new ConcurrentWrite();
     if (round2(await treasuryBalance(now.workspaceId, tx)) !== round2(now.books.treasury)) throw new ConcurrentWrite();
     return work(tx);
-  });
+    // Longer than most: the whole of the books is read again in here.
+  }, { timeout: 30_000 });
 }
 
 export type PeriodWrite = { now: PoolNowData; next: NextPeriod; pool: LoadedPool | null; reason: string; checks: Checks };
@@ -167,9 +169,14 @@ export async function planPeriod(
   changes: (now: PoolNowData) => PoolChange[] | Promise<PoolChange[]>,
 ): Promise<PeriodWrite> {
   const now = await readPoolNow(workspaceId);
-  refuseIf(await problemsNow(now, checks));
+  const problems = await problemsNow(now, checks);
+  refuseIf(problems.filter((p) => p.key !== "ownersCapital"));
   const view = now.view;
-  const list = await withRates(now, checks, await changes(now));
+  const asked = await changes(now);
+  // With nothing of the owners' own left, their money coming in and anybody's
+  // going out are the ways forward, so neither waits for the other (৩.৩).
+  if (!asked.every((c) => ["LEAVE", "WITHDRAW", "OWNERS_IN"].includes(c.kind))) refuseIf(problems);
+  const list = await withRates(now, checks, asked);
   const sleeping = new Set(
     (await prisma.investmentContract.findMany({ where: { workspaceId, kind: "MUSHARAKA", investorWorks: false }, select: { id: true } })).map((c) => c.id),
   );
@@ -270,6 +277,39 @@ export async function assertCash(tx: Prisma.TransactionClient, now: PoolNowData,
       `দেওয়ার মতো নগদ নেই: আমানত ও আগের পাওনা বাদে আছে ${free.toFixed(2)}, লাগবে ${need.toFixed(2)}। টাকাটা পাওনা হিসেবে থাকবে।`,
     );
   }
+}
+
+/** Everybody leaving with something still to come: a fixed price, or a notice that has run out. */
+function leavers(now: PoolNowData): CashClaim[] {
+  const paidOut = (exitId: string) => sumPaisa(now.books.investorTxns.filter((t) => t.exitId === exitId).map((t) => toPaisa(t.amount.toString())));
+  return now.books.exits.flatMap((e): CashClaim[] => {
+    const paid = paidOut(e.id);
+    if (e.value !== null) {
+      if (e.partialAmount !== null || e.route === "SELL_DOWN" || e.status === "CANCELLED") return [];
+      return [{ contractId: e.contractId, whole: toPaisa(e.value.toString()) + toPaisa((e.finalAdjustment ?? 0).toString()), paid }];
+    }
+    const at = now.view?.standing.contracts.get(e.contractId);
+    if (!at || !["NOTICE", "PAYING"].includes(e.status) || e.readyDay > now.books.today) return [];
+    const left = e.partialAmount === null ? at.value : minPaisa(at.value, toPaisa(e.partialAmount.toString()));
+    return [{ contractId: e.contractId, whole: paid + left, paid }];
+  }).filter((c) => c.whole > c.paid);
+}
+
+/** What one of them may be paid today: their part of the cash there is (৩.১২). */
+export function exitCash(now: PoolNowData, contractId: string): { mine: number; others: number } {
+  const cash = maxPaisa(toPaisa(now.books.treasury) - toPaisa(heldTotal(now.books)) - batchCash(now.books.batches), ZERO);
+  const all = leavers(now);
+  return { mine: fromPaisa(fairCash(cash, all).get(contractId) ?? ZERO), others: all.filter((c) => c.contractId !== contractId).length };
+}
+
+export function assertExitCash(now: PoolNowData, contractId: string, need: number, hint = "") {
+  const { mine, others } = exitCash(now, contractId);
+  if (need <= mine) return;
+  throw new PoolRefused(
+    (others
+      ? `আরও ${others} জনের পাওনা বাকি। নগদ সবার পাওনার অনুপাতে ভাগ হয়, তাঁর ভাগে এখন ${mine.toFixed(2)}, লাগবে ${need.toFixed(2)}।`
+      : `দেওয়ার মতো নগদ নেই: আমানত বাদে আছে ${mine.toFixed(2)}, লাগবে ${need.toFixed(2)}।`) + (hint ? ` ${hint}` : ""),
+  );
 }
 
 // ── Cycles ──────────────────────────────────────────────────────────

@@ -122,7 +122,7 @@ export const TAG_KINDS = [
   "EXPENSE", // a hand-written treasury entry that was a business cost
   "OTHER_INCOME", // …or income
   "OWNER_DRAW", // the owners' own money moving
-  "CORRECTION", // the till didn't match and was put right
+  "CORRECTION", // puts one wrong hand-written entry right, and counts as that entry did
   "OWNER_SALARY", // paying a salary the contract already counts
   "OWNER_COST", // a personal cost, or a loss from negligence: the owners' alone
   "RELATED_PARTY", // bought from the owner or a relative, with the day's market price
@@ -141,6 +141,7 @@ export type TaggedLine = {
 /** How a tagged line moves the pool's profit, and what the owners bear alone. */
 export function tagEffect(line: TaggedLine): { pool: bigint; owners: bigint } {
   const amount = toPaisa(line.amount);
+  const back = (x: bigint) => (line.direction === "OUT" ? x : -x);
   switch (line.kind) {
     case "EXPENSE":
       return { pool: line.direction === "OUT" ? -amount : amount, owners: ZERO };
@@ -148,11 +149,12 @@ export function tagEffect(line: TaggedLine): { pool: bigint; owners: bigint } {
       return { pool: line.direction === "IN" ? amount : -amount, owners: ZERO };
     case "OWNER_COST":
       // The business's books already took it off profit; give it back to the
-      // pool and count it as something the owners took.
-      return { pool: amount, owners: amount };
+      // pool and count it as something the owners took. Money coming in is
+      // the same line put right, so it goes the other way.
+      return { pool: back(amount), owners: back(amount) };
     case "RELATED_PARTY": {
       const over = amount - toPaisa(line.marketPrice ?? line.amount);
-      return over > ZERO ? { pool: over, owners: over } : { pool: ZERO, owners: ZERO };
+      return over > ZERO ? { pool: back(over), owners: back(over) } : { pool: ZERO, owners: ZERO };
     }
     default:
       return { pool: ZERO, owners: ZERO };

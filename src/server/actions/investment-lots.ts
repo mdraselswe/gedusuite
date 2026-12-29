@@ -107,7 +107,7 @@ export async function buyForBatch(slug: string, contractId: string, form: FormDa
   if (!parsed.success) return failed(parsed.error);
   const d = parsed.data;
   try {
-    if (await prisma.investmentLot.findUnique({ where: { requestKey: d.requestKey } })) return { ok: true };
+    if (await prisma.investmentLot.findUnique({ where: { requestKey: d.requestKey } })) return done(slug);
     const c = await batchContract(workspaceId, contractId, "ACTIVE");
     const variant = await prisma.productVariant.findFirst({
       where: { id: d.productVariantId, product: { workspaceId } }, select: { id: true, attributes: true, product: { select: { name: true } } },
@@ -196,7 +196,7 @@ export async function addBatchCost(slug: string, contractId: string, form: FormD
   const [entity, entityId] = d.source.split(":");
   if (!COST_ENTITIES.includes(entity as "BOOST") || !entityId) return { ok: false, error: "খরচটি পাওয়া যায়নি", field: "source" };
   try {
-    if (await prisma.investmentCostLink.findUnique({ where: { requestKey: d.requestKey } })) return { ok: true };
+    if (await prisma.investmentCostLink.findUnique({ where: { requestKey: d.requestKey } })) return done(slug);
     const c = await batchContract(workspaceId, contractId, "ACTIVE");
     const now = await readPoolNow(workspaceId);
     const source = (await costSources(workspaceId, c.startDay)).find((s) => s.entity === entity && s.id === entityId);
@@ -222,7 +222,7 @@ export async function coverNegligence(slug: string, contractId: string, form: Fo
   if (!parsed.success) return failed(parsed.error);
   const d = parsed.data;
   try {
-    if (await prisma.investmentCostLink.findUnique({ where: { requestKey: d.requestKey } })) return { ok: true };
+    if (await prisma.investmentCostLink.findUnique({ where: { requestKey: d.requestKey } })) return done(slug);
     const c = await batchContract(workspaceId, contractId, "ACTIVE");
     const now = await readPoolNow(workspaceId);
     const lines = batchAt(now.books.batches!, contractId).lines;
@@ -302,7 +302,7 @@ export async function endBatch(slug: string, contractId: string, form: FormData)
         // They have agreed to the price of what was left, and with it to the figures.
         await tx.settlementAck.create({
           data: {
-            workspaceId, settlementId: s.id, sentVia: "হাতে", sentTo: c.investor.name, sentDay: today, sentRef: parsed.data.consent,
+            workspaceId, settlementId: s.id, atPayment: true, sentVia: "", sentTo: c.investor.name, sentDay: today, sentRef: "",
             disputeDays: terms.disputeDays, answer: "ACCEPTED", answerDay: today, answerVia: parsed.data.consent, recordedById: gate.access.userId,
           },
         });

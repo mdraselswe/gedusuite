@@ -4,7 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { changeTerms } from "@/server/actions/investors";
 import {
-  cancelExitNotice, closeExit, finaliseExit, giveExitNotice, payAdvance, payExit, putMoneyToWork, reinvestProfit, settleExit, settleOverLoss,
+  agreeExitRoute, cancelExitNotice, closeExit, finaliseExit, giveExitNotice, payAdvance, payExit, putMoneyToWork, reinvestProfit, settleExit, settleOverLoss,
 } from "@/server/actions/investment-pools";
 import { closeCycle, payProfit, recordAnswer, recordSent, resolveDispute } from "@/server/actions/settlements";
 import { startBatch } from "@/server/actions/investment-lots";
@@ -18,6 +18,7 @@ import { FigureList, FigureRow } from "@/components/ui/figure-list";
 import { Money } from "@/components/ui/money";
 import { ACK_LABEL, ROUTE_LABEL } from "@/lib/investors/labels";
 import { bn } from "@/lib/investors/contract-kinds";
+import { routeInContract } from "@/lib/investors/contract-rules";
 import { formatMoney, toneForBalance } from "@/lib/money";
 import type { CheckSheet, ContractState, SettlementLine } from "@/lib/investors/screen";
 
@@ -96,6 +97,7 @@ function Settlements({ slug, investorId, s, canManage, today, statementTo }: Pro
             <span>ফল <Money value={x.change} exact signed tone={toneForBalance(x.change)} /></span>
             <span>দেওয়ার কথা <Money value={x.due} exact /></span>
             {x.paid > 0 && <span>দেওয়া হয়েছে <Money value={x.paid} exact /></span>}
+            {x.late && <span className="text-muted-foreground">সময়ের পরের আপত্তি {bn(x.late.day)}: {x.late.note}</span>}
             <span className="text-muted-foreground">
               {ACK_LABEL[x.state]}
               {x.state === "WAITING" && x.silentFrom && ` (${bn(x.silentFrom)} থেকে মেনে নেওয়া ধরা হবে)`}
@@ -134,6 +136,10 @@ function SettlementSteps({ slug, x, today, statementTo }: { slug: string; x: Set
                 options={[{ value: "ACCEPTED", label: "মেনে নিয়েছেন" }, { value: "DISPUTED", label: "আপত্তি আছে" }]}
               />
               <TextBox name="answerVia" label="কীভাবে জানালেন" required />
+              <TextBox
+                name="answerDay" type="date" label="কবে জানালেন" defaultValue={today} min={x.sentDay ?? undefined} max={today} required
+                hint={answer === "DISPUTED" && x.silentFrom ? `${bn(x.silentFrom)} বা তার পরে জানালে শুধু নোট থাকবে, টাকা আটকাবে না` : undefined}
+              />
               {answer === "DISPUTED" && (
                 <>
                   <NumberBox name="disputedAmount" label="কত টাকা নিয়ে আপত্তি" required />
@@ -181,8 +187,8 @@ function LiveSteps({ slug, c, s, sheet }: Props) {
       {!s.batch && s.undrawn > 0 && <Reinvest {...{ slug, c, s, sheet }} />}
       <Fold title="অগ্রিম দিন">
         <ActionForm action={(f) => payAdvance(slug, c.id, f)} submit="অগ্রিম দিন" confirm="টাকাটা ট্রেজারি থেকে বেরিয়ে যাবে।">
-          <MoneyBoxes max={s.batch ? undefined : s.value} />
-          <p className="text-xs text-muted-foreground">{s.batch && "চলমান অর্ডারসহ আনুমানিক লাভ পর্যন্ত দেওয়া যায়। "}প্রাপ্য লাভের বেশি হলে বাকিটা পরের লাভ বা মূলধন থেকে কাটা হবে।</p>
+          <MoneyBoxes max={s.advance ?? undefined} />
+          <p className="text-xs text-muted-foreground">{s.advance === null ? "চলমান অর্ডারসহ আনুমানিক লাভ পর্যন্ত দেওয়া যায়। " : `না-তোলা আর চলমান অর্ডারের আনুমানিক লাভ মিলিয়ে সর্বোচ্চ ${formatMoney(s.advance, { exact: true })}। `}শেষ পর্যন্ত লাভ কম হলে বাড়তিটা পরের লাভ বা মূলধন থেকে কাটা হবে।</p>
         </ActionForm>
       </Fold>
       <Fold title="শর্ত বদলান (পরের চক্র থেকে)">
@@ -231,8 +237,19 @@ function Reinvest({ slug, c, s, sheet }: Pick<Props, "slug" | "c" | "s" | "sheet
   );
 }
 
+/** What there is for him, when he is not the only one leaving. */
+function CashPart({ mine, others }: ContractState["exitCash"]) {
+  return (
+    <p className="text-xs text-muted-foreground">
+      আজ তাঁকে সর্বোচ্চ {formatMoney(mine, { exact: true })} দেওয়া যায়।
+      {others > 0 && ` আরও ${bn(others)} জনের পাওনা বাকি, তাই নগদ সবার পাওনার অনুপাতে ভাগ হয়।`}
+    </p>
+  );
+}
+
 function ExitSteps({ slug, s, sheet, today, canManage, e }: Props & { e: ContractState["exits"][number] }) {
   const [route, setRoute] = useState<string>(e.route ?? "CASH");
+  const allowed = e.partial !== null || routeInContract(s.exitRoute, route) || (e.agreedRoute === route && e.routeSigned);
   const waitingValue = e.value === null;
   return (
     <div className="space-y-2 rounded-lg border p-3 text-sm">
@@ -248,6 +265,19 @@ function ExitSteps({ slug, s, sheet, today, canManage, e }: Props & { e: Contrac
         </FigureList>
       )}
       {waitingValue && !e.ready && <p>মূল্যায়ন করা যাবে {bn(e.readyDay)} থেকে। ততদিন আগের মতোই লাভ-লসে আছেন।</p>}
+      {canManage && waitingValue && e.ready && !allowed && (
+        <div className="space-y-2 rounded-lg border border-destructive/40 p-3">
+          <p>
+            চুক্তিতে &quot;{ROUTE_LABEL[route as keyof typeof ROUTE_LABEL]}&quot; পথ নেই।{" "}
+            {e.agreedRoute === route ? "সংযোজনী তৈরি আছে। উপরে কাগজপত্র থেকে দুই পক্ষের সইয়ের তথ্য লিখলে এগোনো যাবে।" : "এভাবে দিতে হলে আগে একটা সংযোজনীতে দুই পক্ষের সই লাগবে।"}
+          </p>
+          {e.agreedRoute !== route && (
+            <ActionForm action={(f) => agreeExitRoute(slug, e.id, f)} submit="সংযোজনী বানান" variant="outline">
+              <input type="hidden" name="route" value={route} />
+            </ActionForm>
+          )}
+        </div>
+      )}
       {canManage && waitingValue && e.ready && (
         <ActionForm action={(f) => settleExit(slug, e.id, f)} submit="আজকের মূল্যে হিসাব করুন" confirm="আজকের মূল্যে হিসাব তালাবদ্ধ হবে।">
           {e.partial === null && (
@@ -265,6 +295,7 @@ function ExitSteps({ slug, s, sheet, today, canManage, e }: Props & { e: Contrac
             </div>
           )}
           {route === "SHARES" && e.partial === null && <ShareDeal value={s.value} total={s.companyShares} />}
+          {(route === "CASH" || route === "SELL_DOWN") && <CashPart {...s.exitCash} />}
           <LongBox name="consent" label="মূল্যে দুই পক্ষের সম্মতি: কবে, কীভাবে" required />
           <CheckBoxes sheet={sheet} leaving={route !== "TRANSFER" && route !== "SHARES"} />
         </ActionForm>
@@ -277,7 +308,8 @@ function ExitSteps({ slug, s, sheet, today, canManage, e }: Props & { e: Contrac
           {e.left > 0 && (
             <Fold title="কিস্তি বা বাকি টাকা দিন" open>
               <ActionForm action={(f) => payExit(slug, e.id, f)} submit="টাকা দিন" confirm="টাকাটা ট্রেজারি থেকে বেরিয়ে যাবে।">
-                <MoneyBoxes max={e.left} />
+                <MoneyBoxes max={Math.min(e.left, s.exitCash.mine)} />
+                <CashPart {...s.exitCash} />
               </ActionForm>
             </Fold>
           )}

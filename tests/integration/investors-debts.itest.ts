@@ -335,3 +335,28 @@ describe("debts beside everything else", () => {
     expect(await extraHoldings(shop.ws)).toEqual({ debts: 0, batchInvestors: 0 });
   });
 });
+
+describe("goods the lender has already bought", () => {
+  const draftForm = (over: object = {}) => fd({
+    investorId: lender, kind: "MURABAHA", productVariantId: toy, quantity: 300, cost: 100000, profit: 10000, count: 3, firstDue: "2027-02-01", everyDays: 30, ...over,
+  });
+
+  it("can't become other goods, or fewer of them", async () => {
+    await start(100000);
+    const id = await goodsDraft();
+    for (const s of ["requestedDay", "boughtDay"]) must(await step(id, s));
+    expect(await debts.saveDebt(shop.slug, id, draftForm({ quantity: 200 }))).toMatchObject({ ok: false });
+    expect(await debts.saveDebt(shop.slug, id, draftForm({ productVariantId: shop.variant }))).toMatchObject({ ok: false });
+    must(await debts.saveDebt(shop.slug, id, draftForm({ profit: 9000 })));
+  });
+
+  it("are sold once it is signed, so it is no draft again", async () => {
+    await start(100000);
+    const id = await goodsDraft();
+    for (const s of ["requestedDay", "boughtDay", "possessedDay"]) must(await step(id, s));
+    must(await debts.makeDebtReady(shop.slug, id, fd(READY)));
+    must(await debts.signDebt(shop.slug, id, fd({ ...SIGN, signedDay: today() })));
+    expect(await debts.reopenDebt(shop.slug, id)).toMatchObject({ ok: false });
+    must(await debts.stockDebtGoods(shop.slug, id, fd({ day: today() })));
+  });
+});

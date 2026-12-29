@@ -6,7 +6,8 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireAccess } from "@/lib/authz";
 import { refreshInventoryAlerts, variantStockMap } from "@/lib/inventory";
-import { InsufficientTreasury, assertTreasuryCovers } from "@/lib/finance";
+import { InsufficientTreasury } from "@/lib/finance";
+import { askBeforeSpending, assertSpendable, type NeedsConfirm } from "@/lib/investors/pool-guards";
 import { ConcurrentWrite, runSerializable } from "@/lib/tx";
 import { removePartnerCredit, syncPartnerCredit } from "@/lib/partner-credit";
 import {
@@ -21,7 +22,7 @@ import { diffFields, recordActivity } from "@/lib/activity";
 import { dhakaDateField } from "@/lib/date-field";
 import { round2 } from "@/lib/money";
 
-export type ActionResult = { ok: true } | ActionFailure;
+export type ActionResult = { ok: true } | ActionFailure | NeedsConfirm;
 
 /** Paid for by instalments: switching its funding would take the money twice. */
 const ON_DEBT = "These goods came in on a debt to a lender, with a signed price — they can't be edited or deleted here";
@@ -120,6 +121,8 @@ export async function createPurchase(
   const creditTo = creditedPartnerId({ paidByPartnerId, paidFromTreasury, onCredit });
 
   const cost = round2(d.unitCost * d.quantity);
+  const ask = paidFromTreasury ? await askBeforeSpending(workspaceId, formData, cost) : null;
+  if (ask) return ask;
   const label = variantFullName(variant.product.name, variant.attributes);
 
   let purchaseId: string;
@@ -128,7 +131,7 @@ export async function createPurchase(
       // Serializable, so the balance can't be read and spent twice by two
       // people saving at the same moment — see runSerializable for why the
       // check being inside the transaction isn't enough on its own.
-      if (paidFromTreasury) await assertTreasuryCovers(tx, workspaceId, cost);
+      if (paidFromTreasury) await assertSpendable(tx, workspaceId, cost);
     const purchase = await tx.purchase.create({
       data: {
         workspaceId,
@@ -260,6 +263,8 @@ export async function updatePurchase(
   const newCost = round2(d.unitCost * d.quantity);
   const wasTreasuryFunded = existing.paidFromTreasury;
   const oldEntryAmount = existing.treasuryEntry ? Number(existing.treasuryEntry.amount) : 0;
+  const ask = paidFromTreasury ? await askBeforeSpending(workspaceId, formData, newCost - (wasTreasuryFunded ? oldEntryAmount : 0)) : null;
+  if (ask) return ask;
 
   // Becoming treasury-funded, or staying treasury-funded with a changed cost —
   // either way, check the balance can cover it. When it was already
@@ -272,7 +277,7 @@ export async function updatePurchase(
       // The old entry's amount is credited back: it's being replaced, not spent
       // a second time.
       if (paidFromTreasury) {
-        await assertTreasuryCovers(
+        await assertSpendable(
           tx,
           workspaceId,
           newCost,

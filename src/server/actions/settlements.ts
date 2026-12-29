@@ -5,7 +5,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { failed } from "@/lib/form";
 import { recordActivity } from "@/lib/activity";
-import { dhakaDateField } from "@/lib/date-field";
+import { paidOnField } from "@/lib/investors/paid-on";
 import { dhakaDayKey, dhakaToday } from "@/lib/dhaka-time";
 import { round2 } from "@/lib/money";
 import { investorGate, refused, type InvestorResult } from "@/lib/investors/gate";
@@ -14,7 +14,7 @@ import { fromPaisa, minPaisa, toPaisa } from "@/lib/investors/paisa";
 import { poolAt } from "@/lib/investors/pool-data";
 import { batchAt } from "@/lib/investors/batch-data";
 import { batchCycle, batchProblems } from "@/lib/investors/batch-cycle";
-import { payableNow, type TermsRow } from "@/lib/investors/settlement";
+import { payableNow, tooLate, type TermsRow } from "@/lib/investors/settlement";
 import {
   assertCash,
   contractForCycle,
@@ -111,6 +111,8 @@ export async function recordSent(slug: string, settlementId: string, form: FormD
 
 const AnswerSchema = z.object({
   answer: z.enum(["ACCEPTED", "DISPUTED"]), answerVia: z.string().trim().min(3, "কীভাবে জানালেন লিখুন").max(300),
+  /** The day he said it, not the day it was typed in. */
+  answerDay: day.optional(),
   disputedAmount: z.string().trim().optional(), disputeReason: z.string().trim().max(500).optional(),
 });
 
@@ -122,18 +124,39 @@ export async function recordAnswer(slug: string, settlementId: string, form: For
   const d = parsed.data;
   const s = await settlementOf(gate.workspaceId, settlementId);
   if (!s?.ack) return { ok: false, error: "আগে হিসাব পাঠানোর তথ্য লিখুন" };
+  const on = d.answerDay ?? dhakaToday();
+  if (on < s.ack.sentDay || on > dhakaToday()) return { ok: false, error: "হিসাব পাঠানোর দিন থেকে আজ পর্যন্ত একটি তারিখ দিন", field: "answerDay" };
+  if (d.answer === "DISPUTED" && !s.ack.answer && tooLate(s.ack, on)) return lateObjection(slug, gate.access, s.ack.id, s, on, d);
   if (s.ack.answer) return { ok: false, error: "উত্তর আগেই লেখা হয়েছে" };
   const disputed = d.answer === "DISPUTED" ? Number(d.disputedAmount) : null;
   if (disputed !== null && (!(disputed > 0) || !d.disputeReason)) return { ok: false, error: "কত টাকা নিয়ে, কী আপত্তি লিখুন", field: "disputedAmount" };
   await prisma.settlementAck.update({
     where: { id: s.ack.id },
-    data: { answer: d.answer, answerDay: dhakaToday(), answerVia: d.answerVia, disputedAmount: disputed, disputeReason: disputed ? d.disputeReason : null },
+    data: { answer: d.answer, answerDay: on, answerVia: d.answerVia, disputedAmount: disputed, disputeReason: disputed ? d.disputeReason : null },
   });
   await recordActivity(gate.access, {
     action: "UPDATE", entity: "InvestmentSettlement", entityId: s.id, entityLabel: `${s.contract.number} #${s.cycle}`,
     summary: disputed ? `Investor disputes ৳${disputed}` : "Investor accepted the statement",
   });
   return done(slug);
+}
+
+/**
+ * After its time an objection holds nothing back: the figures already counted
+ * as agreed. It is written down all the same, and a real mistake goes into the
+ * next cycle like any other.
+ */
+async function lateObjection(
+  slug: string, access: Parameters<typeof recordActivity>[0], ackId: string, s: { id: string; cycle: number; contract: { number: string } }, on: string,
+  d: { answerVia: string; disputedAmount?: string; disputeReason?: string },
+): Promise<InvestorResult> {
+  if (!d.disputeReason) return { ok: false, error: "কী আপত্তি লিখুন", field: "disputeReason" };
+  const about = Number(d.disputedAmount) > 0 ? `${Number(d.disputedAmount).toFixed(2)} টাকা নিয়ে: ` : "";
+  await prisma.settlementAck.update({ where: { id: ackId }, data: { lateDay: on, lateNote: `${about}${d.disputeReason} (${d.answerVia})` } });
+  await recordActivity(access, {
+    action: "UPDATE", entity: "InvestmentSettlement", entityId: s.id, entityLabel: `${s.contract.number} #${s.cycle}`, summary: "Objection after its time noted",
+  });
+  return { ...done(slug), message: "সময় পার হওয়ার পরের আপত্তি, তাই নোট হিসেবে রাখা হলো। টাকা আটকাবে না। সত্যিই ভুল থাকলে খাতা ঠিক করুন, পরের চক্রে সমন্বয় হবে।" } as InvestorResult;
 }
 
 /** How an objection ended. The locked figures stay; a real mistake is put right in the books. */
@@ -153,7 +176,7 @@ export async function resolveDispute(slug: string, settlementId: string, form: F
 
 const PaySchema = z.object({
   amount: z.coerce.number().positive("টাকার অঙ্ক দিন").max(9_999_999_999).transform(round2),
-  date: dhakaDateField, method: z.string().trim().max(60).optional(), requestKey: z.string().min(8).max(80),
+  date: paidOnField, method: z.string().trim().max(60).optional(), requestKey: z.string().min(8).max(80),
 });
 
 /** Hand over settled profit: only from the latest cycle, and only what may go today. */

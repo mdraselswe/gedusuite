@@ -1,6 +1,6 @@
 import { addDays, dayNumber, daysBetween, payoutDue, type PayoutMode } from "./contract-rules";
 import { explainChange } from "./entitlement";
-import { ZERO, maxPaisa, minPaisa } from "./paisa";
+import { ZERO, maxPaisa, minPaisa, sumPaisa } from "./paisa";
 
 /** When a contract's cycles fall and what one of them comes to (৩.১১). */
 
@@ -81,6 +81,9 @@ export type AckState = "NOT_SENT" | "WAITING" | "ACCEPTED" | "SILENT" | "DISPUTE
 /** The first day a silent investor's statement counts as accepted. */
 export const silentFrom = (sentDay: string, disputeDays: number) => addDays(sentDay, disputeDays + 1);
 
+/** Whether an objection made on a day came after its time was up (৩.১১). */
+export const tooLate = (ack: { sentDay: string; disputeDays: number }, day: string) => day >= silentFrom(ack.sentDay, ack.disputeDays);
+
 export function ackState(
   ack: { sentDay: string; disputeDays: number; answer: string | null; resolvedDay: string | null } | null,
   today: string,
@@ -105,4 +108,30 @@ export function payableNow(input: {
   // Their silence period covers the part they didn't dispute.
   if (input.today < silentFrom(input.ack!.sentDay, input.ack!.disputeDays)) return ZERO;
   return maxPaisa(left - (input.ack!.disputedAmount ?? ZERO), ZERO);
+}
+
+export type CashClaim = { contractId: string; /** All they were owed. */ whole: bigint; paid: bigint };
+
+/**
+ * Cash among everybody leaving, in proportion to what each is owed and not to
+ * who asked first (৩.১২). What they have already had counts, so it comes to
+ * the same whoever is paid first.
+ */
+export function fairCash(cash: bigint, claims: readonly CashClaim[]): Map<string, bigint> {
+  const left = (c: CashClaim) => maxPaisa(c.whole - c.paid, ZERO);
+  if (cash >= sumPaisa(claims.map(left))) return new Map(claims.map((c) => [c.contractId, left(c)]));
+  const out = new Map(claims.map((c) => [c.contractId, ZERO]));
+  let open = claims.filter((c) => left(c) > ZERO);
+  while (open.length && cash > ZERO) {
+    const pot = cash + sumPaisa(open.map((c) => c.paid));
+    const whole = sumPaisa(open.map((c) => c.whole));
+    // Somebody who has had more than their part so far waits for the others.
+    const behind = open.filter((c) => c.paid * whole < pot * c.whole);
+    if (behind.length === open.length) {
+      for (const c of open) out.set(c.contractId, minPaisa((pot * c.whole) / whole - c.paid, left(c)));
+      break;
+    }
+    open = behind;
+  }
+  return out;
 }

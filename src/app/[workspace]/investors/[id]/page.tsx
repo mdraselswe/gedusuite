@@ -4,9 +4,9 @@ import { HandCoins } from "lucide-react";
 import { workspaceAccess } from "@/lib/authz";
 import { can } from "@/lib/rbac";
 import { prisma } from "@/lib/prisma";
-import { decrypt } from "@/lib/crypto";
+import { openSecret } from "@/lib/investors/secrets";
 import { dhakaToday } from "@/lib/dhaka-time";
-import { round2, toneForBalance } from "@/lib/money";
+import { formatMoney, round2, toneForBalance } from "@/lib/money";
 import { PageHeader } from "@/components/ui/page-header";
 import { StatGrid, StatTile } from "@/components/ui/stat-tile";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -41,7 +41,7 @@ export default async function InvestorPage({ params }: { params: Promise<{ works
   });
   if (!investor) notFound();
   const today = dhakaToday();
-  const ws = await prisma.workspace.findUniqueOrThrow({ where: { id: access.workspaceId }, select: { debtsEnabled: true, batchEnabled: true } });
+  const ws = await prisma.workspace.findUniqueOrThrow({ where: { id: access.workspaceId }, select: { debtsEnabled: true, batchEnabled: true, sharesEnabled: true } });
   const [batchGoods, suppliers] = ws.batchEnabled
     ? await Promise.all([goodsList(access.workspaceId), prisma.supplier.findMany({ where: { workspaceId: access.workspaceId }, orderBy: { name: "asc" }, select: { id: true, name: true } })])
     : [[], []];
@@ -62,11 +62,14 @@ export default async function InvestorPage({ params }: { params: Promise<{ works
   ]);
   const sum = summarise(overview.history);
   // Only an owner's page is ever given these; the others don't get them to hide.
-  const read = (v: string | null) => (canManage && v ? decrypt(v) : null);
+  const read = (v: string | null) => (canManage ? openSecret(v).value : null);
   const details: InvestorDetails = {
     name: investor.name, phone: investor.phone, statementTo: investor.statementTo, nomineeName: investor.nomineeName,
     nomineeRelation: investor.nomineeRelation, notes: investor.notes,
     fatherName: read(investor.fatherNameEnc), address: read(investor.addressEnc), nationalId: read(investor.nationalIdEnc),
+    lost: canManage && [investor.fatherNameEnc, investor.addressEnc, investor.nationalIdEnc].map((v) => openSecret(v).lost).some(Boolean)
+      ? { fatherName: openSecret(investor.fatherNameEnc).lost, address: openSecret(investor.addressEnc).lost, nationalId: openSecret(investor.nationalIdEnc).lost }
+      : undefined,
   };
   const contracts = investor.contracts.map((c) => {
     const total = (...types: string[]) => c.txns.filter((t) => types.includes(t.type)).reduce((s, t) => s + Number(t.amount), 0);
@@ -103,7 +106,7 @@ export default async function InvestorPage({ params }: { params: Promise<{ works
         <StatTile label="মোট জমা" value={sum.deposited} />
         <StatTile label="এখন খাটছে" value={overview.working} />
         <StatTile label="মোট লাভ" value={sum.profit} tone={toneForBalance(sum.profit)} sub="আগের ফল, ভবিষ্যতের প্রতিশ্রুতি নয়" />
-        <StatTile label="মোট লস" value={sum.loss} tone={toneForBalance(sum.loss)} />
+        <StatTile label="মোট লস" value={sum.loss} tone={toneForBalance(sum.loss)} sub={sum.refilled > 0 ? `এর ${formatMoney(sum.refilled)} পরে পূরণ হয়েছে` : undefined} />
         <StatTile label="মোট পেয়েছেন" value={sum.received} />
         <StatTile label="এখন পাওনা" value={sum.owed} sub="শেষ বন্ধ করা হিসাব পর্যন্ত" />
       </StatGrid>
@@ -123,7 +126,7 @@ export default async function InvestorPage({ params }: { params: Promise<{ works
         <TabsContent value="contracts" className="space-y-4">
           {canManage && (
             <Fold title="+ নতুন চুক্তির খসড়া" open={contracts.length === 0}>
-              <ContractForm slug={slug} investorId={id} today={today} ownersCapital={capital.owners} others={capital.investors} batchOn={ws.batchEnabled} />
+              <ContractForm slug={slug} investorId={id} today={today} ownersCapital={capital.owners} others={capital.investors} batchOn={ws.batchEnabled} musharakaOn={ws.sharesEnabled} />
             </Fold>
           )}
           {contracts.map((c, i) => (

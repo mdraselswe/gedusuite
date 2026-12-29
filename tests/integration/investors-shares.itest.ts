@@ -164,7 +164,7 @@ describe("company shares", () => {
     must(await confirm(await issue()));
     const ka = await holder("মালিক");
     const till = await treasuryBalance(shop.ws);
-    const sale = (over: object = {}) => draft({ kind: "TRANSFER", fromId: ka, to: "new", newName: "ঘ", shares: 100000, amount: 90000, ...PAPER, ...over });
+    const sale = (over: object = {}) => draft({ kind: "TRANSFER", fromId: ka, to: "new", newName: "ঘ", shares: 100000, amount: 90000, priorProfit: "OWED", ...PAPER, ...over });
     const first = await sale();
     expect(await confirm(first)).toMatchObject({ ok: false, error: expect.stringContaining("প্রস্তাব দিন") });
     const offer = must(await shares.makeShareOffer(shop.slug, fd({ sellerId: ka, shares: 600000, price: 90000, days: 30 }))).id!;
@@ -183,6 +183,32 @@ describe("company shares", () => {
     expect(await shares.saveShareDraft(shop.slug, fd({ kind: "TRANSFER", fromId: await holder("খ"), to: ka, shares: 1, amount: 0 }))).toMatchObject({ ok: false, field: "reason" });
   });
 
+  it("a seller's undrawn profit goes with the shares or stays theirs, as was agreed", async () => {
+    await opened(100000);
+    await shop.sell("2027-01-01", 10000);
+    const [ka, kha] = [await holder("মালিক"), await holder("খ")];
+    const sale = (over: object) => draft({ kind: "TRANSFER", fromId: ka, to: kha, shares: 300000, amount: 50000, ...PAPER, ...over });
+    expect(await shares.saveShareDraft(shop.slug, fd({ kind: "TRANSFER", fromId: ka, to: kha, shares: 1, amount: 5 }))).toMatchObject({ ok: false, field: "priorProfit" });
+    expect(await cuts("LEFT")).toEqual({ মালিক: 6000, খ: 4000 });
+    must(await confirm(await sale({ priorProfit: "OWED" })));
+    expect(await cuts("LEFT")).toEqual({ মালিক: 6000, খ: 4000 });
+    // Half of what they still hold, and half of the 6,000 with it.
+    must(await confirm(await sale({ shares: 150000, priorProfit: "IN_PRICE" })));
+    expect(await cuts("LEFT")).toEqual({ মালিক: 3000, খ: 7000 });
+    expect((await ownersDistributable(shop.ws)).distributable).toBe(10000);
+  });
+
+  it("a buyback that pays for undrawn profit leaves none of it to draw again", async () => {
+    await opened(100000);
+    await shop.sell("2027-01-01", 10000);
+    const kha = await holder("খ");
+    const back = (over: object) => draft({ kind: "BUYBACK", fromId: kha, shares: 400000, priorProfit: "IN_PRICE", ...PAPER, ...over });
+    expect(await confirm(await back({ amount: 3999 }))).toMatchObject({ ok: false, error: expect.stringContaining("4000.00") });
+    must(await confirm(await back({ amount: 30000 })));
+    expect((await ownersDistributable(shop.ws)).distributable).toBe(6000);
+    expect(await cuts("LEFT")).toEqual({ মালিক: 6000, খ: 0 });
+  });
+
   it("warns before control changes hands, and buys back only with money that is the owners'", async () => {
     await opened(20000);
     const big = await issue({ amount: 100000, companyValue: 50000 });
@@ -190,7 +216,7 @@ describe("company shares", () => {
     must(await shares.cancelShareDraft(shop.slug, big));
     await shop.buy(10, "2027-01-01", { fundingSource: "CREDIT" });
     const kha = await holder("খ");
-    const back = (amount: number) => draft({ kind: "BUYBACK", fromId: kha, shares: 100000, amount, ...PAPER });
+    const back = (amount: number) => draft({ kind: "BUYBACK", fromId: kha, shares: 100000, amount, priorProfit: "OWED", ...PAPER });
     // 10,000 in the till, 1,000 of it owed to a supplier.
     expect(await confirm(await back(9500))).toMatchObject({ ok: false, error: expect.stringContaining("9000.00") });
     const bought = await back(9000);

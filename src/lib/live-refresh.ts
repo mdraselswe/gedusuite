@@ -35,7 +35,8 @@ function getChannel(): BroadcastChannel | null {
 }
 
 /** Announce a change this tab just made. Only ever called for a real mutation
- *  — see lib/live-router.ts, which is the one caller. */
+ *  — see lib/live-router.ts, and the investor forms, whose actions refresh
+ *  this tab themselves. */
 export function broadcastRefresh(workspace: string) {
   getChannel()?.postMessage({ workspace } satisfies RefreshSignal);
 }

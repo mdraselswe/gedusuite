@@ -1,4 +1,4 @@
-import { FULL_BPS, ZERO, fromPaisa, sumPaisa } from "./paisa";
+import { FULL_BPS, ZERO, fromPaisa, maxPaisa, sumPaisa } from "./paisa";
 import { partialWithdrawal, type ContractMoney, type EraPart, type Rate } from "./entitlement";
 import {
   claimsFit,
@@ -151,17 +151,21 @@ export function nextPeriod(now: PoolNow, changes: readonly PoolChange[]): NextPe
     }
   }
 
-  if (owners <= ZERO) {
-    throw new PoolRefused("মালিকদের নিজেদের মূলধন শূন্য বা তার কম হয়ে যাবে। আগে মালিকদের টাকা ঢোকাতে হবে।");
+  // Somebody's own money is never held back over a rate, or over what the owners lost (৩.৩).
+  const leaving = changes.every((c) => c.kind === "WITHDRAW" || c.kind === "LEAVE");
+  if (owners <= ZERO && !leaving) {
+    throw new PoolRefused(
+      `মালিকদের নিজেদের মূলধন শূন্য বা তার কম হয়ে যাবে। আগে মালিকদের টাকা ঢোকাতে হবে, ${fromPaisa(-owners).toFixed(2)} টাকার বেশি।`,
+    );
   }
+  // A ratio can't be less than nothing. Their ledger still remembers what they lost.
+  owners = maxPaisa(owners, ZERO);
   let parts: EraPart[] = shares.map((s) => ({ contractId: s.contractId, capital: s.capital, rate: s.rate }));
   let ratesEased = false;
-  // Somebody's own money is never held back over a rate (৩.৩).
-  const leaving = changes.every((c) => c.kind === "WITHDRAW" || c.kind === "LEAVE");
   const total = owners + sumPaisa(shares.map((s) => s.capital));
   for (const s of shares) {
     if (s.rate.of !== "TOTAL" || !now.sleeping?.has(s.contractId)) continue;
-    const most = Number((s.capital * BigInt(FULL_BPS)) / total);
+    const most = total > ZERO ? Number((s.capital * BigInt(FULL_BPS)) / total) : 0;
     if (s.rate.bps <= most) continue;
     if (!leaving) {
       throw new PoolRefused(

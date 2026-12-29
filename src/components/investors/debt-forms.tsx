@@ -190,7 +190,7 @@ export function DebtCard({ slug, d, goods, business, today, canManage, first, na
       {canManage && ["DRAFT", "READY", "SIGNED"].includes(d.status) && (
         <Fold title="আরও">
           <div className="space-y-3">
-            {d.status !== "DRAFT" && <ActionForm action={() => reopenDebt(slug, d.id)} submit="আবার খসড়া করুন" variant="outline" confirm="সই বাতিল হবে, নতুন করে সই লাগবে।" />}
+            {d.status !== "DRAFT" && !(d.kind === "MURABAHA" && d.status === "SIGNED") && <ActionForm action={() => reopenDebt(slug, d.id)} submit="আবার খসড়া করুন" variant="outline" confirm="সই বাতিল হবে, নতুন করে সই লাগবে।" />}
             <ActionForm action={(f) => cancelDebt(slug, d.id, f)} submit="বাতিল করুন" variant="outline"><TextBox name="reason" label="কেন বাতিল" required /></ActionForm>
           </div>
         </Fold>

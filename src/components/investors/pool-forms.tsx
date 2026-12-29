@@ -11,7 +11,9 @@ import { bn } from "@/lib/investors/contract-kinds";
 import { fromPaisa, toPaisa } from "@/lib/investors/paisa";
 import { whatIf } from "@/lib/investors/pool-valuation";
 import type { Rate } from "@/lib/investors/entitlement";
-import type { CheckSheet } from "@/lib/investors/screen";
+import type { CheckSheet, PoolScreen } from "@/lib/investors/screen";
+import type { FixableEntry } from "@/lib/investors/pool-guards";
+import { FixesPick } from "@/components/investors/fixes-pick";
 import { formatMoney, toneForBalance } from "@/lib/money";
 
 /** What a person confirms with their own eyes before any new ratio. */
@@ -132,17 +134,17 @@ export function OwnersCapitalForm({ slug, sheet, partners, undrawn }: {
   );
 }
 
-export function TagForms({ slug, entries }: {
-  slug: string; entries: { id: string; day: string; type: "IN" | "OUT"; amount: number; source: string }[];
+export function TagForms({ slug, entries, fixable }: {
+  slug: string; fixable: FixableEntry[]; entries: { id: string; day: string; type: "IN" | "OUT"; amount: number; source: string }[];
 }) {
   return (
     <ul className="divide-y">
-      {entries.map((e) => <li key={e.id} className="py-3"><TagForm slug={slug} e={e} /></li>)}
+      {entries.map((e) => <li key={e.id} className="py-3"><TagForm slug={slug} e={e} fixable={fixable} /></li>)}
     </ul>
   );
 }
 
-function TagForm({ slug, e }: { slug: string; e: { id: string; day: string; type: "IN" | "OUT"; amount: number; source: string } }) {
+function TagForm({ slug, e, fixable }: { slug: string; fixable: FixableEntry[]; e: { id: string; day: string; type: "IN" | "OUT"; amount: number; source: string } }) {
   const [kind, setKind] = useState("");
   const kinds = e.type === "IN"
     ? ["OTHER_INCOME", "CORRECTION"]
@@ -161,7 +163,55 @@ function TagForm({ slug, e }: { slug: string; e: { id: string; day: string; type
         />
         {kind === "RELATED_PARTY" && <NumberBox name="marketPrice" label="সেদিনের বাজারদর" required />}
       </div>
+      {kind === "CORRECTION" && <FixesPick entries={fixable} type={e.type} />}
     </ActionForm>
+  );
+}
+
+type Marks = NonNullable<PoolScreen["marks"]>;
+
+/** Goods or services bought from the owner's own side, or for the owner alone. */
+export function MarkForms({ slug, marks }: { slug: string; marks: Marks }) {
+  const [kind, setKind] = useState("RELATED_PARTY");
+  const [picked, setPicked] = useState("");
+  const [entity, id] = picked.split(":");
+  const text = (r: Marks["rows"][number]) => `${bn(r.day)} · ${r.name} · ${formatMoney(r.amount, { exact: true })}`;
+  return (
+    <div className="space-y-3">
+      {marks.marked.map((m) => (
+        <div key={m.id} className="flex flex-wrap items-center gap-3 rounded-lg border p-3 text-sm">
+          <span>
+            {text(m)} · {TAG_LABEL[m.kind]}
+            {m.marketPrice !== null && ` · বাজারদর ${formatMoney(m.marketPrice, { exact: true })}`}
+          </span>
+          <ActionForm action={(f) => tagEntry(slug, f)} submit="চিহ্ন তুলে নিন" variant="outline">
+            <input type="hidden" name="entity" value={m.entity} />
+            <input type="hidden" name="entityId" value={m.id} />
+            <input type="hidden" name="kind" value="NONE" />
+          </ActionForm>
+        </div>
+      ))}
+      {marks.rows.length > 0 && (
+        <ActionForm action={(f) => tagEntry(slug, f)} submit="চিহ্নিত করুন" variant="outline" done={() => setPicked("")}>
+          <input type="hidden" name="entity" value={entity} />
+          <input type="hidden" name="entityId" value={id ?? ""} />
+          <div className="grid gap-3 sm:grid-cols-3">
+            <PickBox
+              name="entry" label="কোন কেনা বা খরচ" required value={picked} onChange={(x) => setPicked(x.target.value)}
+              options={[{ value: "", label: "বাছুন", disabled: true }, ...marks.rows.map((r) => ({ value: `${r.entity}:${r.id}`, label: text(r) }))]}
+            />
+            <PickBox
+              name="kind" label="এটা কী ছিল" value={kind} onChange={(x) => setKind(x.target.value)}
+              options={["RELATED_PARTY", "OWNER_COST"].map((k) => ({ value: k, label: TAG_LABEL[k] }))}
+            />
+            {kind === "RELATED_PARTY" && <NumberBox name="marketPrice" label="পুরোটার সেদিনের বাজারদর" required />}
+          </div>
+          <p className="text-xs text-muted-foreground">
+            বাজারদরের বেশি যা দেওয়া হয়েছে তা মালিকের, investor-দের লাভ থেকে কাটা যাবে না। মালের বেলায় যত পিস বিক্রি হবে, তত অংশ ফেরত আসবে।
+          </p>
+        </ActionForm>
+      )}
+    </div>
   );
 }
 

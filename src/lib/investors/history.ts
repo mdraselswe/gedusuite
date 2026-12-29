@@ -239,7 +239,8 @@ export function summarise(rows: readonly HistoryRow[]) {
   const of = (...events: HistoryEvent[]) =>
     sumPaisa(rows.filter((r) => events.includes(r.event)).map((r) => toPaisa(r.amount ?? 0)));
   const put = of("CAPITAL_IN");
-  const profit = of("PROFIT", "REFILL");
+  const profit = of("PROFIT");
+  const refilled = of("REFILL");
   const loss = of("LOSS");
   return {
     deposited: fromPaisa(put),
@@ -247,9 +248,11 @@ export function summarise(rows: readonly HistoryRow[]) {
       of("HELD_IN", "HELD_RETURNED") -
         sumPaisa(rows.filter((r) => r.event === "CAPITAL_IN" && r.note === FROM_HELD).map((r) => toPaisa(r.amount ?? 0))),
     ),
+    /** New profit only. A loss made good again is not profit twice. */
     profit: fromPaisa(profit),
+    refilled: fromPaisa(refilled),
     loss: fromPaisa(loss),
-    net: fromPaisa(profit + loss + of("EXIT_ADJUST")),
+    net: fromPaisa(profit + refilled + loss + of("EXIT_ADJUST")),
     received: fromPaisa(-of("PROFIT_PAID", "PROFIT_ADVANCE", "CAPITAL_RETURN", "EXIT_PAID")),
     owed: rows.length ? rows[rows.length - 1].owed : 0,
   };

@@ -77,8 +77,15 @@ export default async function SettlementPage({ params }: {
             <p className="font-medium">{ACK_LABEL[ackState(s.ack, dhakaToday())]}</p>
             {s.ack && (
               <>
-                <p>{bn(s.ack.sentDay)} · {s.ack.sentVia} · {s.ack.sentTo}</p>
-                <p className="text-muted-foreground">প্রমাণ: {s.ack.sentRef}</p>
+                {s.ack.atPayment ? (
+                  <p>টাকা নেওয়ার সময় মেনেছেন, আলাদা করে পাঠানো হয়নি</p>
+                ) : (
+                  <>
+                    <p>{bn(s.ack.sentDay)} · {s.ack.sentVia} · {s.ack.sentTo}</p>
+                    <p className="text-muted-foreground">প্রমাণ: {s.ack.sentRef}</p>
+                  </>
+                )}
+                {s.ack.lateDay && <p>সময়ের পরের আপত্তি {bn(s.ack.lateDay)}: {s.ack.lateNote}</p>}
                 {s.ack.answer && <p>উত্তর {bn(s.ack.answerDay ?? "")}: {s.ack.answerVia}</p>}
                 {s.ack.disputedAmount !== null && <p>আপত্তি <Money value={n(s.ack.disputedAmount)} exact /> নিয়ে: {s.ack.disputeReason}</p>}
                 {s.ack.resolution && <p>মীমাংসা {bn(s.ack.resolvedDay ?? "")}: {s.ack.resolution}</p>}

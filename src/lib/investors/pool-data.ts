@@ -19,13 +19,14 @@ import { dhakaDayEnd, dhakaDayKey, dhakaDayStart, dhakaToday } from "@/lib/dhaka
 import { variantFullName } from "@/lib/variants";
 import { round2 } from "@/lib/money";
 import { DEFAULT_POOL, addDays, daysBetween } from "./contract-rules";
-import { ZERO, fromPaisa, sumPaisa, toPaisa } from "./paisa";
-import { poolEntitlements, type ContractMoney, type Era, type EraPart } from "./entitlement";
+import { ZERO, fromPaisa, maxPaisa, sumPaisa, toPaisa } from "./paisa";
+import { poolEntitlements, standing, type ContractMoney, type Era, type EraPart } from "./entitlement";
 import { judgeOrder, poolProfit, salaryFor, type PoolOrder, type PoolProfit, type TagKind, type TaggedLine } from "./pool-profit";
 import { poolStanding, valuationLines, type OwnersMoney, type PoolStanding, type ValuationInput } from "./pool-valuation";
 import { poolReconcile, type Reconciliation } from "./pool-reconcile";
 import { batchShare, loadBatches } from "./batch-data";
 import { withDeliveredDays } from "./delivered-day";
+import { loadTaggedGoods, piecesUsed } from "./tagged-goods";
 
 /**
  * Reading the shop's own books into the investor engine.
@@ -42,7 +43,28 @@ export function poolSettingsOf(raw: unknown): PoolSettings {
   return { ...DEFAULT_POOL, ...o };
 }
 
-type Tag = { entity: string; entityId: string; kind: TagKind; marketPrice: number | null };
+type Tag = {
+  entity: string; entityId: string; kind: TagKind; marketPrice: number | null;
+  /** The entry this one puts right; `kind` is already that entry's. */
+  fixesId?: string | null;
+};
+
+/**
+ * A correction counts as what it corrects: an expense typed as 5,000 for 500
+ * gives 4,500 back to the profit it was taken from. One that names no entry
+ * says nothing about whose money it was, so it still has to be explained.
+ */
+function resolveCorrections(tags: Tag[], amounts: ReadonlyMap<string, number>): Tag[] {
+  return tags.flatMap((t) => {
+    if (t.kind !== "CORRECTION") return [t];
+    const was = tags.find((x) => x.entity === t.entity && x.entityId === t.fixesId && x.kind !== "CORRECTION");
+    const [whole, back] = [amounts.get(t.fixesId ?? ""), amounts.get(t.entityId)];
+    if (!was || whole === undefined || back === undefined) return [];
+    // The overpaid part is the first to come back.
+    const over = was.marketPrice === null ? 0 : Math.max(0, round2(whole - was.marketPrice));
+    return [{ ...t, kind: was.kind, marketPrice: was.marketPrice === null ? null : round2(back - Math.min(over, back)) }];
+  });
+}
 type HandEntry = {
   id: string;
   day: string;
@@ -106,7 +128,7 @@ export async function readBooks(workspaceId: string, pool: InvestmentPool | null
   const [internals, boosts, partnerTxns, distributions, events] = await Promise.all([
     prisma.internalPurchase.findMany({
       where: { workspaceId },
-      select: { id: true, itemName: true, cost: true, quantity: true, date: true, createdAt: true, spreadMonths: true, paidFromTreasury: true, paidByPartnerId: true, onCredit: true },
+      select: { id: true, itemName: true, category: true, cost: true, quantity: true, date: true, createdAt: true, spreadMonths: true, paidFromTreasury: true, paidByPartnerId: true, onCredit: true },
     }),
     prisma.boostDailySpend.findMany({
       where: { workspaceId },
@@ -139,10 +161,14 @@ export async function readBooks(workspaceId: string, pool: InvestmentPool | null
 
   const orders = await withDeliveredDays(workspaceId, orderRows, new Map(dates.map((d) => [d.orderId, d.day])));
   const afterPool = (r: { createdAt: Date }) => !!pool && r.createdAt > pool.createdAt;
-  const tags: Tag[] = tagRows.map((t) => ({
-    entity: t.entity, entityId: t.entityId, kind: t.kind as TagKind,
-    marketPrice: t.marketPrice === null ? null : Number(t.marketPrice),
-  }));
+  const tags = resolveCorrections(
+    tagRows.map((t) => ({
+      entity: t.entity, entityId: t.entityId, kind: t.kind as TagKind, fixesId: t.fixesId,
+      marketPrice: t.marketPrice === null ? null : Number(t.marketPrice),
+    })),
+    new Map(hand.filter(afterPool).map((e) => [e.id, Number(e.amount)])),
+  );
+  const taggedGoods = await loadTaggedGoods(workspaceId, tagged("PURCHASE"), new Map(dates.map((d) => [d.orderId, d.day])));
 
   const partnerDue = new Map<string, number>();
   const owe = (id: string | null, amount: number) => {
@@ -170,7 +196,7 @@ export async function readBooks(workspaceId: string, pool: InvestmentPool | null
 
   const signed = (r: { type: string; amount: Prisma.Decimal }) => (r.type === "IN" ? 1 : -1) * Number(r.amount);
   return {
-    workspaceId, pool, today, orders, tags, partnerCosts,
+    workspaceId, pool, today, orders, tags, taggedGoods, partnerCosts,
     stockLosses: stockLosses.map((a) => ({
       id: a.id, date: a.date, amount: round2(Math.abs(Math.min(0, a.delta)) * (unitCosts.get(a.productVariantId) ?? 0)),
     })), purchases, internals, boosts, investorTxns, exits, events,
@@ -329,7 +355,7 @@ export async function openPool(workspaceId: string): Promise<LoadedPool | null> 
 const PROFIT_OUT = ["PROFIT_PAID", "PROFIT_ADVANCE"];
 const dec = (v: Prisma.Decimal | number) => toPaisa(v.toString());
 
-function taggedLines(b: Books, from: string | null, to: string): TaggedLine[] {
+function taggedLines(b: Books, from: string | null, to: string, asOf: string): TaggedLine[] {
   const inside = (day: string) => (!from || day >= from) && day <= to;
   const out: TaggedLine[] = [];
   for (const t of b.tags) {
@@ -355,7 +381,11 @@ function taggedLines(b: Books, from: string | null, to: string): TaggedLine[] {
       if (used > 0 && whole > 0) push(used, "OUT", t.marketPrice === null ? null : round2((t.marketPrice * used) / whole));
     } else if (t.entity === "PURCHASE") {
       const p = b.purchases.find((x) => x.id === t.entityId);
-      if (p && inside(dhakaDayKey(p.date)) && t.kind === "RELATED_PARTY") push(Number(p.unitCost) * p.quantity);
+      if (!p || !b.taggedGoods) continue;
+      const days = b.pool?.badDebtDays ?? DEFAULT_POOL.badDebtDays;
+      const upTo = (day: string) => piecesUsed(b.taggedGoods!, p.id, day, asOf, days);
+      const used = upTo(to) - (from ? upTo(addDays(from, -1)) : 0);
+      if (used > 0) push(Number(p.unitCost) * used, "OUT", t.marketPrice === null ? null : round2((t.marketPrice * used) / p.quantity));
     } else if (t.entity === "BOOST") {
       const s = b.boosts.find((x) => x.id === t.entityId);
       if (s && inside(dhakaDayKey(s.date))) push(Number(s.amount));
@@ -384,7 +414,7 @@ async function profitBetween(b: Books, from: string | null, to: string, asOf: st
       return (!from || day >= from) && day <= to;
     }),
     expenses: await operatingExpenses(b.workspaceId, range),
-    tagged: taggedLines(b, from, to),
+    tagged: taggedLines(b, from, to, asOf),
     batchInvestors,
     batchNegligence: b.batches?.costs.some((c) => c.kind === "NEGLIGENCE") ? batchInvestors - theirs(false) : ZERO,
     waived: round2(b.waived.filter((w) => (!from || w.day >= from) && w.day <= to).reduce((s, w) => s + Number(w.amount), 0)),
@@ -493,6 +523,19 @@ export async function poolAt(b: Books, pool: LoadedPool, asOf: string): Promise<
   };
 }
 
+/**
+ * The most that may be handed over before a cycle closes: profit not yet drawn,
+ * or what it will be if the running orders end well. Never their capital, which
+ * only leaves by the exit rules.
+ */
+export function advanceRoom(v: PoolView, contractId: string): bigint {
+  const at = v.standing.contracts.get(contractId);
+  const m = v.money.find((x) => x.contractId === contractId);
+  if (!at || !m) return ZERO;
+  const coming = maxPaisa((v.accrued.get(contractId) ?? at.total) - at.total, ZERO);
+  return standing(m, at.entitled + coming).undrawn;
+}
+
 /** Frozen only counts once the contract is out of the periods being looked at. */
 const leftBy = (row: LoadedPeriod, rows: LoadedPeriod[]) => rows[rows.length - 1].id !== row.id;
 
@@ -528,9 +571,6 @@ export function reconcileNow(v: PoolView, extra: HoldingsExtra = {}): Reconcilia
   const now = flows(b);
   const expectedStock =
     start.stock + (now.purchases - start.purchases) - (now.charged - start.charged) - (now.stockLoss - start.stockLoss);
-  const corrections = b.hand
-    .filter((h) => h.sincePool && b.tags.some((t) => t.entity === "TREASURY" && t.entityId === h.id && t.kind === "CORRECTION"))
-    .reduce((s, h) => s + (h.type === "IN" ? h.amount : -h.amount), 0);
   // Counted in full on the shelf's side, but only a finished order is profit.
   const running = sumPaisa(
     v.periods.map((p) => p.profit.accrued - p.profit.profit),
@@ -548,7 +588,6 @@ export function reconcileNow(v: PoolView, extra: HoldingsExtra = {}): Reconcilia
       { key: "stock", amount: toPaisa(round2(now.stock - expectedStock)) },
       { key: "courierPayouts", amount: toPaisa(round2(now.courierDifference - start.courierDifference)) },
       { key: "orderDrift", amount: toPaisa(round2(now.drift - start.drift)) },
-      { key: "corrections", amount: toPaisa(round2(corrections)) },
     ],
   });
 }

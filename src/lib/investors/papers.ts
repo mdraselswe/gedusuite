@@ -30,9 +30,11 @@ export function receiptPaper(h: PaperHead, d: {
   startsOn: string; endDay: string; dates: string[]; rate: Rate;
   /** Goods of their own: there is no share of the business to state. */
   batch?: boolean;
+  /** Somebody's part taken over: the contract it came from. The till saw none of it. */
+  boughtFrom?: string;
 }): Doc {
   return paper("RECEIPT", "টাকা পাওয়ার রসিদ", h, [
-    p(`${h.investor}-এর কাছ থেকে চুক্তি ${h.contractNumber}-এর অধীনে ${tk(d.amount)} (কথায়: ${amountInWords(d.amount)}) পাওয়া গেছে। এই রসিদ চুক্তির অংশ।`),
+    p(d.boughtFrom ? `চুক্তি ${d.boughtFrom}-এর অংশ ${tk(d.amount)} (কথায়: ${amountInWords(d.amount)}) দামে ${h.investor} কিনেছেন, আর তা চুক্তি ${h.contractNumber}-এর মূলধন হয়েছে। দাম সরাসরি বিক্রেতার পাওনা; ব্যবসা এই টাকা পায়নি। এই রসিদ চুক্তির অংশ।` : `${h.investor}-এর কাছ থেকে চুক্তি ${h.contractNumber}-এর অধীনে ${tk(d.amount)} (কথায়: ${amountInWords(d.amount)}) পাওয়া গেছে। এই রসিদ চুক্তির অংশ।`),
     { t: "table", head: ["কবে পাওয়া", "মাধ্যম", "টাকা"], right: [2], rows: d.received.map((r) => [bnDay(r.day), r.method ?? "", tk(r.amount)]) },
     {
       t: "table",
@@ -152,6 +154,23 @@ export function addendumPaper(h: PaperHead, d: { from: TermSettings; to: TermSet
     rows.length
       ? { t: "table", head: ["শর্ত", "আগে", "এখন থেকে"], rows }
       : p("কোনো শর্ত বদলায়নি।"),
+    p("চুক্তির বাকি সব ধারা আগের মতোই থাকবে। এই সংযোজনী মূল চুক্তির অংশ।"),
+    { t: "table", rows: [["সইয়ের তারিখ", ""], ["স্থান", ""]] },
+    both(h),
+    { t: "sign", people: [{ role: "সাক্ষী ১", name: "" }, { role: "সাক্ষী ২", name: "" }] },
+  ]);
+}
+
+/** Leaving another way than the contract says, this once. */
+export function routePaper(h: PaperHead, d: { from: TermSettings["exitRoute"]; to: "CASH" | "INSTALMENTS" | "SELL_DOWN"; noticeDay: string; payWithin: number }): Doc {
+  return paper("ADDENDUM", "চুক্তির সংযোজনী: টাকা তোলার পথ", h, [
+    p(`চুক্তি ${h.contractNumber}-এ ${bnDay(d.noticeDay)} তারিখের নোটিশে টাকা তোলার পথ শুধু এইবারের জন্য বদলানো হলো।`),
+    { t: "table", head: ["শর্ত", "চুক্তিতে", "এবার"], rows: [["তোলার পথ", EXIT_ROUTE[d.from], ROUTE_LABEL[d.to]]] },
+    p({
+      CASH: `মূল্যায়নের দিন ঠিক হওয়া পুরো টাকা ${bn(d.payWithin)} দিনের মধ্যে নগদে দেওয়া হবে।`,
+      INSTALMENTS: `মূল্যায়নের দিন মূল্য ঠিক হয়ে যাবে, আর তা ${bn(d.payWithin)} দিনের মধ্যে কিস্তিতে দেওয়া হবে। মূল্য ঠিক হওয়ার পরের লাভ-লস তাঁর নয়, আর দেরির জন্য কোনো বাড়তি টাকা নেই।`,
+      SELL_DOWN: `মাল বেচে ধাপে ধাপে টাকা দেওয়া হবে, ${bn(d.payWithin)} দিনের মধ্যে। যেটুকু বাকি থাকবে তা ততদিন লাভ-লসে থাকবে।`,
+    }[d.to]),
     p("চুক্তির বাকি সব ধারা আগের মতোই থাকবে। এই সংযোজনী মূল চুক্তির অংশ।"),
     { t: "table", rows: [["সইয়ের তারিখ", ""], ["স্থান", ""]] },
     both(h),

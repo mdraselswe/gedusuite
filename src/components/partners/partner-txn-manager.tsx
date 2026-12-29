@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useRouter } from "@/lib/live-router";
 import { toast } from "sonner";
 import { confirmDialog } from "@/components/ui/confirm-dialog";
+import { askEarmark } from "@/components/investors/ask-earmark";
 import { createPartnerTxn, deletePartnerTxn } from "@/server/actions/partners";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -110,19 +111,9 @@ export function PartnerTxnManager({
     const fd = new FormData(e.currentTarget);
     fd.set("partnerId", partnerId);
     fd.set("type", type);
-    let res = await createPartnerTxn(slug, fd);
-    if (!res.ok && "confirm" in res) {
-      const yes = await confirmDialog({
-        title: "investor-দের টাকায় হাত পড়বে",
-        description: res.error,
-        confirmText: "তবুও করুন",
-        destructive: true,
-      });
-      if (!yes) return setLoading(false);
-      fd.set("confirmEarmark", "true");
-      res = await createPartnerTxn(slug, fd);
-    }
+    const res = await askEarmark(fd, (f) => createPartnerTxn(slug, f));
     setLoading(false);
+    if (!res) return;
     if (!res.ok) {
       setFormError(res);
       if (!res.field) toast.error(res.error);

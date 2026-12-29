@@ -4,6 +4,9 @@ import { useState } from "react";
 import { useRouter } from "@/lib/live-router";
 import { toast } from "sonner";
 import { confirmDialog } from "@/components/ui/confirm-dialog";
+import { FixesPick } from "@/components/investors/fixes-pick";
+import type { FixableEntry } from "@/lib/investors/pool-guards";
+import { askEarmark } from "@/components/investors/ask-earmark";
 import {
   createTreasuryEntry,
   deleteTreasuryEntry,
@@ -128,6 +131,7 @@ export function TreasuryManager({
   distributableProfit,
   investorShare = 0,
   poolOpen = false,
+  fixable = [],
   netProfit,
   alreadyDistributed,
   supplierDues,
@@ -148,6 +152,8 @@ export function TreasuryManager({
   investorShare?: number;
   /** While investors' money is working, an entry has to say what it was. */
   poolOpen?: boolean;
+  /** Hand-written entries a correction could put right. */
+  fixable?: FixableEntry[];
   /** Lifetime earnings, shown so the remaining figure can be explained. */
   netProfit: number;
   /** Total of every distribution made so far. */
@@ -331,6 +337,8 @@ export function TreasuryManager({
     router.refresh();
   }
   const [type, setType] = useState("IN");
+  /** What the entry was, asked only while a pool is open. */
+  const [poolKind, setPoolKind] = useState("");
   const [amount, setAmount] = useState("");
   // Now, in Dhaka — the form records a moment, not just a day. Controlled so the
   // value can move with the clock without a defaultValue changing under an
@@ -425,19 +433,10 @@ export function TreasuryManager({
     const fd = new FormData(e.currentTarget);
     fd.set("type", type);
     fd.set("partnerId", partnerId === NONE ? "" : partnerId);
-    let res = await createTreasuryEntry(slug, fd);
-    if (!res.ok && "confirm" in res) {
-      const yes = await confirmDialog({
-        title: "investor-দের টাকায় হাত পড়বে",
-        description: res.error,
-        confirmText: "তবুও করুন",
-        destructive: true,
-      });
-      if (!yes) return setLoading(false);
-      fd.set("confirmEarmark", "true");
-      res = await createTreasuryEntry(slug, fd);
-    }
+    const res = await askEarmark(fd, (f) => createTreasuryEntry(slug, f));
     setLoading(false);
+    if (!res) return;
+    if (res.ok) setPoolKind("");
     if (!res.ok) {
       setFormError(res);
       return toast.error(res.error);
@@ -1080,7 +1079,8 @@ export function TreasuryManager({
                   <select
                     name="poolKind"
                     required
-                    defaultValue=""
+                    value={poolKind}
+                    onChange={(e) => setPoolKind(e.target.value)}
                     className="h-9 w-full rounded-lg border border-input bg-background px-2.5 text-sm"
                   >
                     <option value="" disabled>বাছুন</option>
@@ -1089,10 +1089,11 @@ export function TreasuryManager({
                     {type === "OUT" && <option value="OWNER_DRAW">মালিকের তোলা</option>}
                     <option value="OWNER_SALARY">মালিকের বেতন</option>
                     {type === "OUT" && <option value="OWNER_COST">মালিকের ব্যক্তিগত খরচ</option>}
-                    <option value="CORRECTION">গরমিল সংশোধন</option>
+                    <option value="CORRECTION">আগের ভুল এন্ট্রির সংশোধন</option>
                   </select>
                 </Field>
               )}
+              {poolOpen && poolKind === "CORRECTION" && <FixesPick entries={fixable} type={type} />}
               <div className="space-y-2">
                 <Label>Partner (optional)</Label>
                 <Select

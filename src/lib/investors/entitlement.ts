@@ -104,9 +104,10 @@ function ownRate(rate: Rate, capital: bigint, total: bigint): bigint {
 /** Everybody's share of one period by capital, in the order given; owners last. */
 export function shareByCapital(era: Era): { parts: Map<string, bigint>; owners: bigint } {
   const weights = [...era.parts.map((p) => p.capital), era.ownersCapital];
+  // Nobody has any capital left: whatever comes is the owners', good or bad.
   const split =
-    sumPaisa(weights) === ZERO && era.profit === ZERO
-      ? weights.map(() => ZERO)
+    sumPaisa(weights) === ZERO
+      ? weights.map((_, i) => (i === weights.length - 1 ? era.profit : ZERO))
       : splitPaisa(era.profit, weights);
   return {
     parts: new Map(era.parts.map((p, i) => [p.contractId, split[i]])),

@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { confirmDialog } from "@/components/ui/confirm-dialog";
 import { updatePurchase, deletePurchase } from "@/server/actions/purchases";
 import { submitOrQueue } from "@/lib/offline-queue";
+import { askEarmark } from "@/components/investors/ask-earmark";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -317,9 +318,9 @@ export function PurchaseManager({
       fd.set("unitCost", String(round2(cost / upp)));
       if (sale) fd.set("salePrice", String(round2(parseFloat(sale) / upp)));
     }
-    const payload = Object.fromEntries(fd.entries()) as Record<string, unknown>;
-    const res = await submitOrQueue("purchase.create", slug, payload);
+    const res = await askEarmark(fd, (f) => submitOrQueue("purchase.create", slug, Object.fromEntries(f.entries())));
     setLoading(false);
+    if (!res) return;
     if (!res.ok) {
       toast.error(res.error ?? "Failed");
       return;
@@ -362,8 +363,9 @@ export function PurchaseManager({
     } else {
       fd.set("salePrice", "");
     }
-    const res = await updatePurchase(slug, editing.id, fd);
+    const res = await askEarmark(fd, (f) => updatePurchase(slug, editing.id, f));
     setEditLoading(false);
+    if (!res) return;
     if (!res.ok) {
       toast.error(res.error);
       return;

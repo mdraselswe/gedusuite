@@ -1,4 +1,4 @@
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 
 /**
@@ -73,6 +73,38 @@ export async function clearInvestorTables(tx: Prisma.TransactionClient, workspac
   }
 }
 
+/** Tables outside these that they point into, by the name each has in a snapshot. */
+const OUTSIDE: Record<string, string> = { Purchase: "purchases", ProductVariant: "productVariants", Partner: "partners", Order: "orders" };
+export const FOREIGN_ROWS = "ব্যাকআপ ফাইলের investor অংশে অন্য ওয়ার্কস্পেসের তথ্য আছে, তাই কিছুই ফেরত বসানো হয়নি";
+
+/**
+ * Every row is filed under this workspace, so every row it points at has to be
+ * from the same file. One that isn't would tie this shop's money to somebody
+ * else's investor.
+ */
+async function assertOwnRows(tx: Prisma.TransactionClient, workspaceId: string, tables: Tables) {
+  const client = tx as unknown as Record<string, { findFirst: (a: unknown) => Promise<unknown> }>;
+  const nameOf = new Map<string, string>(ORDER.map(([name, model]) => [model.toLowerCase(), name]));
+  for (const [name, model] of ORDER) {
+    const rows = tables[name] ?? [];
+    if (!rows.length) continue;
+    const taken = await client[model].findFirst({
+      where: { id: { in: rows.map((r) => r.id) }, workspaceId: { not: workspaceId } }, select: { id: true },
+    });
+    if (taken) throw new Error(FOREIGN_ROWS);
+    const fields = Prisma.dmmf.datamodel.models.find((m) => m.name.toLowerCase() === model.toLowerCase())!.fields;
+    for (const f of fields) {
+      const column = f.relationFromFields?.[0];
+      const parent = nameOf.get(f.type.toLowerCase()) ?? OUTSIDE[f.type];
+      if (!column || !parent) continue;
+      // A partner is dropped with the login behind it, and the link with them.
+      if (f.type === "Partner") continue;
+      const ids = validIds(tables, parent);
+      if (rows.some((r) => r[column] != null && !ids.has(r[column] as string))) throw new Error(FOREIGN_ROWS);
+    }
+  }
+}
+
 export async function insertInvestorTables(
   tx: Prisma.TransactionClient,
   workspaceId: string,
@@ -81,6 +113,7 @@ export async function insertInvestorTables(
   insert: Insert,
   part: "FIRST" | "REST",
 ) {
+  if (part === "FIRST") await assertOwnRows(tx, workspaceId, tables);
   const client = tx as unknown as Record<string, Writer>;
   for (const [name, model] of ORDER) {
     if (FIRST.includes(name) !== (part === "FIRST")) continue;

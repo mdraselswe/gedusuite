@@ -6,7 +6,7 @@ import { prisma } from "@/lib/prisma";
 import { requireAccess } from "@/lib/authz";
 import { failed, checkboxField } from "@/lib/form";
 import { recordActivity } from "@/lib/activity";
-import { dhakaDateField } from "@/lib/date-field";
+import { paidOnField } from "@/lib/investors/paid-on";
 import { dhakaDayKey, dhakaToday } from "@/lib/dhaka-time";
 import { runSerializable } from "@/lib/tx";
 import { encrypt } from "@/lib/crypto";
@@ -30,6 +30,7 @@ import {
   businessOf, contractDocument, contractPaper, erasePapers, nextPaperNumber, storePaper, termSettings,
 } from "@/lib/investors/documents";
 import { addendumPaper } from "@/lib/investors/papers";
+import { assertOwnKey, openSecret } from "@/lib/investors/secrets";
 import { poolTx, problemsNow, readPoolNow } from "@/lib/investors/pool-write";
 
 const text = (max: number) => z.string().trim().max(max).optional().or(z.literal(""));
@@ -44,9 +45,16 @@ export async function setInvestorSwitch(slug: string, which: Switch, on: boolean
   if (!gate.ok) return gate;
   if (!SWITCHES.includes(which)) return { ok: false, error: "Unknown switch" };
   const workspaceId = gate.access.workspaceId;
-  const problem = switchProblem(which, on, await switchState(workspaceId));
-  if (problem) return { ok: false, error: problem };
-  await prisma.workspace.update({ where: { id: workspaceId }, data: { [which]: on } });
+  try {
+    const problem = await runSerializable(async (tx) => {
+      const why = switchProblem(which, on, await switchState(workspaceId, tx));
+      if (!why) await tx.workspace.update({ where: { id: workspaceId }, data: { [which]: on } });
+      return why;
+    });
+    if (problem) return { ok: false, error: problem };
+  } catch (e) {
+    return refused(e);
+  }
   await recordActivity(gate.access, {
     action: "UPDATE", entity: "Workspace", entityId: workspaceId,
     summary: `${which} turned ${on ? "on" : "off"}`,
@@ -108,13 +116,20 @@ export async function saveInvestor(slug: string, id: string | null, form: FormDa
   if (!parsed.success) return failed(parsed.error);
   const { fatherName, address, nationalId, ...rest } = parsed.data;
   const isNew = !id;
-  const secret = (v?: string) => (v ? encrypt(v) : null);
+  const was = id ? await prisma.investor.findFirst({ where: { id, workspaceId: gate.workspaceId } }) : null;
+  try {
+    if (fatherName || address || nationalId) assertOwnKey();
+  } catch (e) {
+    return refused(e);
+  }
+  // Left empty because it couldn't be read is not the same as emptied.
+  const secret = (v: string | undefined, old: string | null | undefined) => (v ? encrypt(v) : old && openSecret(old).lost ? old : null);
   const data = {
     ...Object.fromEntries(Object.entries(rest).map(([k, v]) => [k, v || null])),
     name: rest.name,
-    fatherNameEnc: secret(fatherName),
-    addressEnc: secret(address),
-    nationalIdEnc: secret(nationalId),
+    fatherNameEnc: secret(fatherName, was?.fatherNameEnc),
+    addressEnc: secret(address, was?.addressEnc),
+    nationalIdEnc: secret(nationalId, was?.nationalIdEnc),
   };
   if (id) {
     const done = await prisma.investor.updateMany({ where: { id, workspaceId: gate.workspaceId }, data });
@@ -228,6 +243,10 @@ export async function saveContract(slug: string, id: string | null, form: FormDa
   if (batch) {
     const on = await investorGate(slug, "full", "batchEnabled");
     if (!on.ok) return { ok: false, error: "আগে সেটিং থেকে চালান মুদারাবা চালু করুন", field: "kind" };
+  }
+  if (d.kind === "MUSHARAKA" && !id) {
+    const on = await investorGate(slug, "full", "sharesEnabled");
+    if (!on.ok) return { ok: false, error: "আগে সেটিং থেকে মুশারাকা ও share চালু করুন", field: "kind" };
   }
   const bps = Math.round(d.ratePercent * 100);
   const terms = batch ? batchTerms(termsOf(d)) : termsOf(d);
@@ -384,6 +403,7 @@ export async function makeReady(slug: string, id: string, form: FormData): Promi
   const { plannedDay, understood, ...by } = parsed.data;
   if (plannedDay < dhakaToday()) return { ok: false, error: "আজ বা সামনের তারিখ দিন", field: "plannedDay" };
   try {
+    assertOwnKey();
     const first = (await prisma.contractDocument.count({ where: { workspaceId, kind: "CONTRACT" } })) === 0;
     if (first && understood !== "1") {
       return { ok: false, error: "চুক্তিপত্রের নমুনা নিয়ে সতর্কতাটা পড়ে টিক দিন", field: "understood" };
@@ -501,7 +521,7 @@ export async function signPaper(slug: string, documentId: string, form: FormData
 
 const MoneySchema = z.object({
   amount: z.coerce.number().positive("টাকার অঙ্ক দিন").max(9_999_999_999),
-  date: dhakaDateField,
+  date: paidOnField,
   method: text(60),
   note: text(300),
   requestKey: z.string().min(8).max(80),
@@ -518,7 +538,6 @@ export async function receiveMoney(slug: string, contractId: string, form: FormD
   const parsed = MoneySchema.safeParse(get(form));
   if (!parsed.success) return failed(parsed.error);
   const d = parsed.data;
-  if (dhakaDayKey(d.date.at) > dhakaToday()) return { ok: false, error: "সামনের তারিখ দেওয়া যায় না", field: "date" };
   try {
     const done = await runSerializable(async (tx) => {
       const again = await tx.investorTxn.findUnique({ where: { requestKey: d.requestKey } });
@@ -555,9 +574,9 @@ export async function receiveMoney(slug: string, contractId: string, form: FormD
         action: "CREATE", entity: "InvestorTxn", entityId: done.id, entityLabel: done.c.investor.name,
         summary: `Received ৳${d.amount} from ${done.c.investor.name} for ${done.c.number}`,
       });
-      refresh(slug);
-      revalidatePath(`/${slug}/treasury`);
     }
+    refresh(slug);
+    revalidatePath(`/${slug}/treasury`);
     return { ok: true, id: done.id };
   } catch (e) {
     return refused(e);
@@ -605,9 +624,9 @@ export async function returnHeldMoney(slug: string, contractId: string, form: Fo
         action: "CREATE", entity: "InvestorTxn", entityId: done.id, entityLabel: done.c.investor.name,
         summary: `Returned ৳${d.amount} held for ${done.c.investor.name}`,
       });
-      refresh(slug);
-      revalidatePath(`/${slug}/treasury`);
     }
+    refresh(slug);
+    revalidatePath(`/${slug}/treasury`);
     return { ok: true, id: done.id };
   } catch (e) {
     return refused(e);

@@ -1,11 +1,13 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { treasuryBalance } from "@/lib/finance";
+import { InsufficientTreasury, assertTreasuryCovers, treasuryBalance } from "@/lib/finance";
 import { round2 } from "@/lib/money";
 import type { ActionFailure } from "@/lib/form";
 import { TAG_KINDS, type TagKind } from "./pool-profit";
 import { investorEarmark } from "./owner-view";
-import { openPool, readBooks } from "./pool-data";
+import { loadPool, openPool, readBooks } from "./pool-data";
+import { ZERO, fromPaisa, maxPaisa } from "./paisa";
+import { heldIn } from "./gate";
 
 /**
  * What the rest of the app asks before money moves, once investors are in.
@@ -23,12 +25,49 @@ export async function runningPool(workspaceId: string) {
   return prisma.investmentPool.findUnique({ where: { openKey: workspaceId } });
 }
 
-/** Said, not refused: the till would go below what belongs to investors. */
+/** The till has enough, but some of it is only being held for somebody. */
+class HeldMoney extends InsufficientTreasury {
+  constructor(free: number, need: number, held: number) {
+    super(free, need);
+    this.message =
+      `ট্রেজারির ${held.toFixed(2)} টাকা investor-দের আমানত, এখনো ব্যবসার নয়। সেটা বাদে আছে ${Math.max(0, free).toFixed(2)}, লাগবে ${need.toFixed(2)}।`;
+  }
+}
+
+/**
+ * assertTreasuryCovers for everything that spends: held money is not in the
+ * till at all as far as spending goes, whoever has confirmed what (৩.১১).
+ */
+export async function assertSpendable(tx: Prisma.TransactionClient, workspaceId: string, need: number, creditBack = 0): Promise<void> {
+  await assertTreasuryCovers(tx, workspaceId, need, creditBack);
+  await assertHeldSafe(tx, workspaceId, need, creditBack);
+}
+
+/** Only the second half of that, for what was never asked whether the till covers it. */
+export async function assertHeldSafe(tx: Prisma.TransactionClient, workspaceId: string, need: number, creditBack = 0): Promise<void> {
+  if (need <= creditBack) return;
+  const held = await heldIn(tx, workspaceId);
+  if (held <= 0) return;
+  const free = round2((await treasuryBalance(workspaceId, tx)) + creditBack - held);
+  if (free < need) throw new HeldMoney(free, need, held);
+}
+
+export type NeedsConfirm = { ok: false; error: string; confirm: true; field?: undefined };
+
+/** The question a form has to answer before spending what investors are owed. */
+export async function askBeforeSpending(workspaceId: string, form: FormData, spending: number): Promise<NeedsConfirm | null> {
+  if (form.get("confirmEarmark") === "true") return null;
+  const error = await earmarkWarning(workspaceId, spending);
+  return error ? { ok: false, confirm: true, error } : null;
+}
+
+/** Asked, not refused: the till would go below what investors are owed. */
 export async function earmarkWarning(workspaceId: string, spending: number): Promise<string | null> {
-  if (!(await on(workspaceId))) return null;
+  if (spending <= 0 || !(await on(workspaceId))) return null;
   const [mark, till] = await Promise.all([investorEarmark(workspaceId), treasuryBalance(workspaceId)]);
   const after = round2(till - spending);
-  if (mark.total <= 0 || after >= mark.total) return null;
+  // Below what is only held, no answer helps: assertSpendable says so itself.
+  if (mark.total <= 0 || after >= mark.total || after < mark.held) return null;
   return `ট্রেজারির ${mark.total.toFixed(2)} টাকা investor-দের পাওনা বা আমানত। এই ${spending.toFixed(2)} গেলে থাকবে ${after.toFixed(2)}।`;
 }
 
@@ -37,19 +76,60 @@ export async function earmarkWarning(workspaceId: string, spending: number): Pro
  * till moved, and somebody's profit depends on why.
  */
 export async function entryKind(
-  workspaceId: string, raw: FormDataEntryValue | null, direction: "IN" | "OUT",
-): Promise<{ kind: TagKind | null } | ActionFailure> {
+  workspaceId: string, form: FormData, direction: "IN" | "OUT", amount: number,
+): Promise<{ kind: TagKind | null; fixesId?: string } | ActionFailure> {
+  const raw = form.get("poolKind");
   if (!(await runningPool(workspaceId))) return { kind: null };
   const kind = TAG_KINDS.find((k) => k === raw);
   if (!kind || kind === "RELATED_PARTY") return { ok: false, error: "পুল চালু আছে, তাই এন্ট্রির ধরন বাছতে হবে", field: "poolKind" };
   if (kind === "OTHER_INCOME" && direction === "OUT") return { ok: false, error: "টাকা বের হলে সেটা আয় নয়", field: "poolKind" };
   // Their capital goes in through the pool page, with a new ratio.
   if (kind === "OWNER_DRAW" && direction === "IN") return { ok: false, error: "মালিকের টাকা ঢোকাতে পুলের পাতা ব্যবহার করুন", field: "poolKind" };
-  return { kind };
+  if (kind === "OWNER_DRAW") {
+    // Beyond their profit it is capital, and capital only goes out with a new ratio.
+    const left = fromPaisa(maxPaisa((await loadPool(workspaceId))!.standing.owners.undrawn, ZERO));
+    if (amount > left) {
+      return { ok: false, field: "amount", error: `মালিকদের না-তোলা লাভ আছে ${left.toFixed(2)}। এর বেশি নিলে সেটা মূলধন, পুলের পাতা থেকে তুলুন।` };
+    }
+  }
+  if (kind !== "CORRECTION") return { kind };
+  const fixesId = String(form.get("fixesId") ?? "");
+  const problem = await correctionProblem(workspaceId, { fixesId, direction, amount });
+  return problem ?? { kind, fixesId };
 }
 
-export const tagTreasuryEntry = (tx: Prisma.TransactionClient, workspaceId: string, entityId: string, kind: TagKind | null) =>
-  kind ? tx.poolEntryTag.create({ data: { workspaceId, entity: "TREASURY", entityId, kind } }) : null;
+export const tagTreasuryEntry = (tx: Prisma.TransactionClient, workspaceId: string, entityId: string, t: { kind: TagKind | null; fixesId?: string }) =>
+  t.kind ? tx.poolEntryTag.create({ data: { workspaceId, entity: "TREASURY", entityId, kind: t.kind, fixesId: t.fixesId ?? null } }) : null;
+
+/** Hand-written entries since the pool opened that something could still put right, and by how much. */
+export async function fixableEntries(workspaceId: string, exceptId?: string) {
+  const pool = await openPool(workspaceId);
+  if (!pool) return [];
+  const { hand } = await readBooks(workspaceId, pool);
+  const tags = await prisma.poolEntryTag.findMany({ where: { workspaceId, entity: "TREASURY" } });
+  const amount = new Map(hand.map((h) => [h.id, h.amount]));
+  return hand.flatMap((h) => {
+    const tag = tags.find((t) => t.entityId === h.id);
+    if (!h.sincePool || h.id === exceptId || !tag || tag.kind === "CORRECTION") return [];
+    const fixed = tags.filter((t) => t.fixesId === h.id && t.entityId !== exceptId).reduce((s, t) => s + (amount.get(t.entityId) ?? 0), 0);
+    const left = round2(h.amount - fixed);
+    return left > 0 ? [{ id: h.id, day: h.day, type: h.type, source: h.source, kind: tag.kind, left }] : [];
+  });
+}
+export type FixableEntry = Awaited<ReturnType<typeof fixableEntries>>[number];
+
+/** A correction undoes one named mistake, the opposite way and never by more than it was. */
+export async function correctionProblem(
+  workspaceId: string, c: { fixesId: string; direction: "IN" | "OUT"; amount: number; entryId?: string },
+): Promise<ActionFailure | null> {
+  const was = (await fixableEntries(workspaceId, c.entryId)).find((e) => e.id === c.fixesId);
+  if (!was) {
+    return { ok: false, field: "fixesId", error: "কোন ভুল এন্ট্রিটা ঠিক করছেন, বাছুন। হাতে গুনে নগদ কম পেলে সেটা ব্যবসার খরচ বা মালিকের খরচ, বেশি পেলে অন্য আয়।" };
+  }
+  if (was.type === c.direction) return { ok: false, field: "fixesId", error: "সংশোধন ভুল এন্ট্রিটার উল্টো দিকের হতে হবে" };
+  if (c.amount > was.left) return { ok: false, field: "amount", error: `ওই এন্ট্রিটার বাকি আছে ${was.left.toFixed(2)}, এর বেশি সংশোধন হয় না` };
+  return null;
+}
 
 /** Partners' capital moves only with a new ratio; getting back what they fronted is fine. */
 export async function partnerMoneyRefusal(

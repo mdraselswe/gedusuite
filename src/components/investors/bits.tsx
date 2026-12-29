@@ -2,7 +2,8 @@
 
 import * as React from "react";
 import { toast } from "sonner";
-import { useRouter } from "@/lib/live-router";
+import { usePathname } from "next/navigation";
+import { broadcastRefresh } from "@/lib/live-refresh";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -54,10 +55,11 @@ export function ActionForm({
   className?: string;
   variant?: "default" | "outline" | "destructive";
 }) {
-  const router = useRouter();
+  const workspace = usePathname().split("/")[1] ?? "";
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<FieldError>(null);
   const [key, setKey] = React.useState(newKey);
+  const [, lookAgain] = React.useReducer((n: number) => n + 1, 0);
   const ref = React.useRef<HTMLFormElement>(null);
 
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
@@ -79,7 +81,11 @@ export function ActionForm({
       ref.current?.reset();
       if (typeof done === "function") done(r);
       else toast.success(r.message ?? done ?? "সেভ হয়েছে");
-      router.refresh();
+      // The action sends this tab its new page; only the other tabs are told.
+      broadcastRefresh(workspace);
+      // React can miss that the page has arrived and wait for it for good, with
+      // the old list still on the screen. Any update makes it look again.
+      for (const ms of [100, 500, 1500, 4000, 10000]) setTimeout(lookAgain, ms);
     } finally {
       setBusy(false);
     }

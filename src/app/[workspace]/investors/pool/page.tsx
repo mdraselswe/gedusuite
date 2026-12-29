@@ -13,7 +13,7 @@ import { FigureList, FigureRow } from "@/components/ui/figure-list";
 import { InfoNote } from "@/components/ui/info-note";
 import { Money } from "@/components/ui/money";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { DeliveryDays, OwnersCapitalForm, TagForms, WhatIf } from "@/components/investors/pool-forms";
+import { DeliveryDays, MarkForms, OwnersCapitalForm, TagForms, WhatIf } from "@/components/investors/pool-forms";
 import { readPoolNow } from "@/lib/investors/pool-write";
 import { checkSheet, poolScreen } from "@/lib/investors/screen";
 import { CAUSE_LABEL, LINE_LABEL } from "@/lib/investors/labels";
@@ -84,8 +84,13 @@ export default async function PoolPage({ params }: { params: Promise<{ workspace
               ))}
             </ul>
           )}
-          {canManage && s.untagged.length > 0 && <TagForms slug={slug} entries={s.untagged} />}
+          {canManage && s.untagged.length > 0 && <TagForms slug={slug} entries={s.untagged} fixable={s.fixable} />}
           {canManage && s.needsDate.length > 0 && <DeliveryDays slug={slug} orders={s.needsDate} today={dhakaToday()} />}
+          {(s.marks?.big ?? []).map((x) => (
+            <InfoNote key={x.name} tone="warn" title={`"${x.name}": ${formatMoney(x.amount)} একবারেই খরচ ধরা হচ্ছে`}>
+              বহুদিন চলবে এমন জিনিস হলে খরচটা কয়েক মাসে ভাগ করুন, না হলে এখনকার investor-রা পুরোটা বহন করবেন। Internal Purchases থেকে মাস লিখে দিন।
+            </InfoNote>
+          ))}
           {s.courierLate.length > 0 && (
             <InfoNote tone="warn" title={`${bn(s.courierLate.length)}টি পার্সেলের টাকা কুরিয়ার অনেক দিন আটকে রেখেছে`}>
               {s.courierLate.map((o) => o.label).join(" · ")}
@@ -190,6 +195,13 @@ export default async function PoolPage({ params }: { params: Promise<{ workspace
               </TableBody>
             </Table>
           </CardContent>
+        </Card>
+      )}
+
+      {canManage && s.marks && (s.marks.rows.length > 0 || s.marks.marked.length > 0) && (
+        <Card>
+          <CardHeader><CardTitle className="text-base">মালিক বা আত্মীয়ের কাছ থেকে কেনা, আর মালিকের নিজের খরচ</CardTitle></CardHeader>
+          <CardContent><MarkForms slug={slug} marks={s.marks} /></CardContent>
         </Card>
       )}
 

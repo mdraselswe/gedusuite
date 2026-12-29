@@ -2107,6 +2107,8 @@ model OwnerCapitalEvent {
   consent      String
   partnerId    String?
   partnerTxnId String?
+  /// Sent by the form, so the same change sent twice is written once.
+  requestKey   String?  @unique
   createdAt    DateTime @default(now())
 
   workspace Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
@@ -2127,6 +2129,8 @@ model PoolEntryTag {
   entityId    String
   kind        String // lib/investors/pool-profit TAG_KINDS
   marketPrice Decimal? @db.Decimal(12, 2)
+  /// For a CORRECTION: the hand-written entry it puts right.
+  fixesId     String?
   note        String?
   createdAt   DateTime @default(now())
 
@@ -2267,6 +2271,9 @@ model InvestorExit {
   /// Both sides agreeing to waive the lock-in or the notice.
   earlyConsent    String?
   route           ExitRoute?
+  /// A way out the contract doesn't give, and the signed addendum that does.
+  agreedRoute     ExitRoute?
+  routePaperId    String?
   valueDay        String?
   value           Decimal?   @db.Decimal(14, 2)
   profitPart      Decimal?   @db.Decimal(14, 2)
@@ -2424,6 +2431,11 @@ model SettlementAck {
   disputeReason  String?
   resolvedDay    String?
   resolution     String?
+  /// Agreed to while the money was being handed over, not sent and waited on.
+  atPayment      Boolean  @default(false)
+  /// An objection that came after its time: noted, and it holds nothing back.
+  lateDay        String?
+  lateNote       String?
   recordedById   String?
   createdAt      DateTime @default(now())
 

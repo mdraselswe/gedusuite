@@ -12,7 +12,7 @@ import { InfoNote } from "@/components/ui/info-note";
 import { Money } from "@/components/ui/money";
 import { formatMoney } from "@/lib/money";
 import { bn } from "@/lib/investors/contract-kinds";
-import { PRIOR_LABEL, SHARE_EVENT_LABEL } from "@/lib/investors/labels";
+import { PRIOR_LABEL, SOLD_LABEL, SHARE_EVENT_LABEL } from "@/lib/investors/labels";
 import { fromPaisa, toPaisa } from "@/lib/investors/paisa";
 import { SharesRefused, issueQuote } from "@/lib/investors/shares";
 import type { ShareScreen } from "@/lib/investors/share-screen";
@@ -107,6 +107,8 @@ export function OpenSharesForm({ slug, people }: { slug: string; people: ShareSc
   );
 }
 
+const SOLD = Object.entries(SOLD_LABEL).map(([value, label]) => ({ value, label }));
+
 type Kind = "ISSUE" | "TRANSFER" | "BUYBACK";
 const KINDS: { value: Kind; label: string }[] = [
   { value: "ISSUE", label: "নতুন share দেওয়া (টাকা ব্যবসায় আসবে)" },
@@ -144,6 +146,12 @@ export function DraftForm({ slug, s }: { slug: string; s: ShareScreen }) {
         />
         {kind === "ISSUE" && <NumberBox name="promised" label="মোট কত দেওয়ার কথা" hint="কিস্তিতে হলে। যত টাকা এসেছে শুধু তত share হয়" />}
         {kind === "ISSUE" && <PickBox name="priorProfit" label="আগের না-তোলা লাভের কী হবে" options={PRIOR} hint={`এখন না-তোলা আছে ${formatMoney(s.prior, { exact: true })}`} />}
+        {kind !== "ISSUE" && (
+          <PickBox
+            name="priorProfit" label="বিক্রেতার না-তোলা লাভের কী হবে" required defaultValue=""
+            options={[{ value: "", label: "বাছুন", disabled: true }, ...SOLD]} hint="লস থাকলে সেটা সব সময় share-এর সাথে যায়"
+          />
+        )}
         <PaperBoxes />
         <TextBox name="reason" label={kind === "TRANSFER" && Number(money) === 0 ? "কারণ (উত্তরাধিকার, উপহার)" : "নোট"} required={kind === "TRANSFER" && Number(money) === 0} />
       </div>
@@ -167,7 +175,8 @@ export function DraftCard({ slug, d, sheet, poolOpen }: { slug: string; d: Share
           ))}
         </FigureList>
       )}
-      {d.prior && <p className="text-muted-foreground">আগের লাভ: {PRIOR_LABEL[d.prior as "PAID"]}। আগের লস থাকলে সব সময় পুরোনো মালিকদের।</p>}
+      {d.prior && d.kind === "ISSUE" && <p className="text-muted-foreground">আগের লাভ: {PRIOR_LABEL[d.prior as "PAID"]}। আগের লস থাকলে সব সময় পুরোনো মালিকদের।</p>}
+      {d.prior && d.kind !== "ISSUE" && <p className="text-muted-foreground">বিক্রেতার না-তোলা লাভ: {SOLD_LABEL[d.prior as "OWED"]}। লস থাকলে share-এর সাথে যাবে।</p>}
       {!d.problem && (
         <ActionForm
           action={(f) => confirmShareEvent(slug, d.id, f)} submit="নিশ্চিত করুন"

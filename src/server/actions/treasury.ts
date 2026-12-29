@@ -4,14 +4,14 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireAccess } from "@/lib/authz";
-import { InsufficientTreasury, assertTreasuryCovers } from "@/lib/finance";
+import { InsufficientTreasury } from "@/lib/finance";
 import { ConcurrentWrite, runSerializable } from "@/lib/tx";
 import { failed, type ActionFailure } from "@/lib/form";
 import { recordActivity } from "@/lib/activity";
 import { dhakaDateField } from "@/lib/date-field";
-import { earmarkWarning, entryKind, tagTreasuryEntry } from "@/lib/investors/pool-guards";
+import { askBeforeSpending, assertSpendable, entryKind, type NeedsConfirm, tagTreasuryEntry } from "@/lib/investors/pool-guards";
 
-export type ActionResult = { ok: true } | ActionFailure | { ok: false; error: string; confirm: true };
+export type ActionResult = { ok: true } | ActionFailure | NeedsConfirm;
 
 const EntrySchema = z.object({
   type: z.enum(["IN", "OUT"]),
@@ -54,12 +54,10 @@ export async function createTreasuryEntry(
     partnerId = partner.id;
   }
 
-  const pool = await entryKind(workspaceId, formData.get("poolKind"), d.type);
+  const pool = await entryKind(workspaceId, formData, d.type, d.amount);
   if ("error" in pool) return pool;
-  if (d.type === "OUT" && formData.get("confirmEarmark") !== "true") {
-    const warning = await earmarkWarning(workspaceId, d.amount);
-    if (warning) return { ok: false, confirm: true, error: warning };
-  }
+  const ask = d.type === "OUT" ? await askBeforeSpending(workspaceId, formData, d.amount) : null;
+  if (ask) return ask;
 
   // A hand-entered OUT spends the treasury exactly as a purchase does, and was
   // the one path that never checked whether there was anything to spend. Every
@@ -69,7 +67,7 @@ export async function createTreasuryEntry(
   let entryId: string;
   try {
     entryId = await runSerializable(async (tx) => {
-      if (d.type === "OUT") await assertTreasuryCovers(tx, workspaceId, d.amount);
+      if (d.type === "OUT") await assertSpendable(tx, workspaceId, d.amount);
       const created = await tx.treasuryEntry.create({
         data: {
           workspaceId,
@@ -82,7 +80,7 @@ export async function createTreasuryEntry(
           dateHasTime: d.date.hasTime,
         },
       });
-      await tagTreasuryEntry(tx, workspaceId, created.id, pool.kind);
+      await tagTreasuryEntry(tx, workspaceId, created.id, pool);
       return created.id;
     });
   } catch (e) {
@@ -202,7 +200,7 @@ export async function deleteTreasuryEntry(
   try {
     await runSerializable(async (tx) => {
       if (entry.type === "IN") {
-        await assertTreasuryCovers(tx, gate.access.workspaceId, Number(entry.amount));
+        await assertSpendable(tx, gate.access.workspaceId, Number(entry.amount));
       }
       await tx.treasuryEntry.delete({ where: { id } });
     });

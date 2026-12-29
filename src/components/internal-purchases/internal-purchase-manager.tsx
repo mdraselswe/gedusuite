@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useRouter } from "@/lib/live-router";
 import { toast } from "sonner";
 import { confirmDialog } from "@/components/ui/confirm-dialog";
+import { askEarmark } from "@/components/investors/ask-earmark";
 import {
   createInternalPurchase,
   updateInternalPurchase,
@@ -262,10 +263,11 @@ export function InternalPurchaseManager({
     fd.set("supplierId", supplier?.value ?? "");
     fd.set("fundingSource", fundingSource);
     fd.set("paidByPartnerId", fundingPartnerField(fundingSource, paidByPartnerId));
-    const res = editing
-      ? await updateInternalPurchase(slug, editing.id, fd)
-      : await createInternalPurchase(slug, fd);
+    const res = await askEarmark(fd, (f) =>
+      editing ? updateInternalPurchase(slug, editing.id, f) : createInternalPurchase(slug, f),
+    );
     setLoading(false);
+    if (!res) return;
     if (!res.ok) {
       setFormError(res);
       if (!res.field) toast.error(res.error);

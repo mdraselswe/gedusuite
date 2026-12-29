@@ -11,14 +11,14 @@ import {
   type CreditLink,
 } from "@/lib/partner-credit";
 import { variantFullName } from "@/lib/variants";
-import { InsufficientTreasury, assertTreasuryCovers } from "@/lib/finance";
+import { InsufficientTreasury } from "@/lib/finance";
 import { ConcurrentWrite, runSerializable } from "@/lib/tx";
 import { failed, type ActionFailure } from "@/lib/form";
 import { diffFields, recordActivity } from "@/lib/activity";
 import { dhakaDateField } from "@/lib/date-field";
 import { round2 } from "@/lib/money";
 import { sharesRule } from "@/lib/investors/share-write";
-import { capitalEventTxn, earmarkWarning, partnerMoneyRefusal } from "@/lib/investors/pool-guards";
+import { askBeforeSpending, assertHeldSafe, assertSpendable, capitalEventTxn, partnerMoneyRefusal } from "@/lib/investors/pool-guards";
 
 export type ActionResult = { ok: true } | ActionFailure | { ok: false; error: string; field?: string; confirm: true };
 
@@ -262,10 +262,8 @@ export async function createPartnerTxn(
 
   const refusal = await partnerMoneyRefusal(workspaceId, { ...d, fromTreasury });
   if (refusal) return refusal;
-  if (fromTreasury && formData.get("confirmEarmark") !== "true") {
-    const warning = await earmarkWarning(workspaceId, d.amount);
-    if (warning) return { ok: false, confirm: true, error: warning };
-  }
+  const ask = fromTreasury ? await askBeforeSpending(workspaceId, formData, d.amount) : null;
+  if (ask) return ask;
 
   // Both directions write a matching treasury entry now: a deposit puts money
   // in, a treasury-funded withdrawal takes it out.
@@ -281,7 +279,7 @@ export async function createPartnerTxn(
     txnId = await runSerializable(async (tx) => {
       // Only the OUT direction can overdraw, and the check belongs inside the
       // transaction that writes it.
-      if (fromTreasury) await assertTreasuryCovers(tx, workspaceId, d.amount);
+      if (fromTreasury) await assertSpendable(tx, workspaceId, d.amount);
       const created = await tx.partnerTxn.create({
         data: {
           workspaceId,
@@ -361,9 +359,16 @@ export async function deletePartnerTxn(
   if (await capitalEventTxn(gate.access.workspaceId, id)) {
     return { ok: false, error: "This is capital in the investor pool — it can only be changed from the pool page" };
   }
-  await prisma.partnerTxn.deleteMany({
-    where: { id, workspaceId: gate.access.workspaceId },
-  });
+  try {
+    await runSerializable(async (tx) => {
+      // Taking a deposit back out of the till is spending it.
+      if (txn.type === "DEPOSIT_TO_TREASURY") await assertHeldSafe(tx, gate.access.workspaceId, Number(txn.amount));
+      await tx.partnerTxn.deleteMany({ where: { id, workspaceId: gate.access.workspaceId } });
+    });
+  } catch (e) {
+    if (e instanceof InsufficientTreasury || e instanceof ConcurrentWrite) return { ok: false, error: e.message };
+    throw e;
+  }
 
   await recordActivity(gate.access, {
     action: "DELETE",

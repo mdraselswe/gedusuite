@@ -40,7 +40,7 @@ describe("history", () => {
       ["2026-03-31", "CAPITAL_RETURN", -100000, 0],
     ]);
     expect(summarise(rows)).toMatchObject({
-      deposited: 100000, profit: 16000, loss: -10000, net: 6000, received: 106000, owed: 0,
+      deposited: 100000, profit: 6000, refilled: 10000, loss: -10000, net: 6000, received: 106000, owed: 0,
     });
   });
 

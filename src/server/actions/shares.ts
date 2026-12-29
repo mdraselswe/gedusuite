@@ -16,14 +16,14 @@ import { investorGate, refused, type InvestorResult } from "@/lib/investors/gate
 import { extraHoldings } from "@/lib/investors/extra-holdings";
 import { investorEarmark } from "@/lib/investors/owner-view";
 import { shareMoves } from "@/lib/investors/owner-shares";
-import { ZERO, fromPaisa, toPaisa } from "@/lib/investors/paisa";
+import { ZERO, fromPaisa, maxPaisa, minPaisa, toPaisa } from "@/lib/investors/paisa";
 import { PoolRefused, type PoolChange } from "@/lib/investors/pool-change";
 import { checksFrom } from "@/lib/investors/pool-checks";
 import { assertCash, planPeriod, poolTx, readPoolNow, writePeriod } from "@/lib/investors/pool-write";
 import {
   SharesRefused, holdingsNow, issueQuote, offerProblem, openingShares, totalShares, type Holdings,
 } from "@/lib/investors/shares";
-import { PRIOR_PROFIT, eventEffect, settlePrior, sharesRule, writeLine } from "@/lib/investors/share-write";
+import { PRIOR_PROFIT, eventEffect, settlePrior, settleSold, sharesRule, writeLine } from "@/lib/investors/share-write";
 
 /**
  * Company shares (৩.১৩). Only an owner of the workspace writes here: these
@@ -133,6 +133,9 @@ export async function saveShareDraft(slug: string, form: FormData): Promise<Inve
       if (has < BigInt(shares)) return { ok: false, error: `তাঁর আছে ${has}টি share`, field: "shares" };
       if (d.kind === "BUYBACK" && !(cost > 0)) return { ok: false, error: "কত টাকায় কিনছেন, লিখুন", field: "amount" };
       if (cost === 0 && !d.reason) return { ok: false, error: "টাকা ছাড়া দিলে কারণ লিখুন, যেমন \"উত্তরাধিকার\" বা \"উপহার\"", field: "reason" };
+      if (d.priorProfit !== "IN_PRICE" && d.priorProfit !== "OWED") {
+        return { ok: false, error: "বিক্রেতার না-তোলা লাভ দামের ভেতরে, নাকি আলাদা পাবেন, বাছুন", field: "priorProfit" };
+      }
     }
     const id = await prisma.$transaction(async (tx) => {
       const toId = d.kind === "BUYBACK" ? null : await receiver(tx, workspaceId, d.to ?? "", d.newName ?? "", d.newPhone ?? "");
@@ -141,7 +144,7 @@ export async function saveShareDraft(slug: string, form: FormData): Promise<Inve
         data: {
           workspaceId, kind: d.kind, shares, amount: cost, toId, fromId: d.kind === "ISSUE" ? null : d.fromId,
           companyValue: d.kind === "ISSUE" ? d.companyValue : null, promised: d.kind === "ISSUE" ? (d.promised ?? null) : null,
-          priorProfit: d.kind === "ISSUE" ? (d.priorProfit ?? "IN_PRICE") : null,
+          priorProfit: d.priorProfit ?? "IN_PRICE",
           docNumber: d.docNumber || null, docDay: d.docDay || null, reason: d.reason || null,
         },
       });
@@ -205,19 +208,32 @@ export async function confirmShareEvent(slug: string, id: string, form: FormData
       if (Number(q.shares) !== ev.shares) return { ok: false, error: "খসড়ার পর মোট share বদলে গেছে। খসড়াটি বাতিল করে নতুন করে বানান।" };
     }
     if (ev.kind === "TRANSFER") await assertOffered(workspaceId, ev, before, today);
-    const prior = ev.kind === "ISSUE" ? { way: ev.priorProfit as "IN_PRICE", ...(await settlePrior(workspaceId, ev.priorProfit as "IN_PRICE")) } : null;
+    const way = (ev.priorProfit ?? "OWED") as "IN_PRICE" | "OWED";
+    const sold = ev.kind === "TRANSFER" || ev.kind === "BUYBACK"
+      ? await settleSold(workspaceId, { kind: ev.kind, fromId: ev.fromId!, toId: ev.toId, shares: ev.shares }, way) : null;
+    if (ev.kind === "BUYBACK" && sold!.total > cost) {
+      return { ok: false, error: `তাঁর না-তোলা লাভই ${sold!.total.toFixed(2)}, আর দাম ${cost.toFixed(2)}। লাভ দামের ভেতরে হলে দাম এর কম হয় না।` };
+    }
+    const prior = { way, ...(sold ? { settled: sold.settled, total: sold.total } : await settlePrior(workspaceId, way)) };
 
     const pays = ev.kind !== "TRANSFER";
     let now = await readPoolNow(workspaceId);
     let plan: Awaited<ReturnType<typeof planPeriod>> | null = null;
+    let asCapital = 0;
     if (pays && now.view) {
       if (!parsed.data.consent) return { ok: false, error: "পুলে investor আছেন। নতুন অনুপাতে সবার সম্মতি লিখুন।", field: "consent" };
-      plan = await planPeriod(workspaceId, checksFrom(form), ev.kind === "ISSUE" ? "নতুন share দেওয়া" : "Share ফেরত কেনা", (): PoolChange[] => [
-        { kind: ev.kind === "ISSUE" ? "OWNERS_IN" : "OWNERS_OUT", amount: toPaisa(cost) },
-      ]);
+      plan = await planPeriod(workspaceId, checksFrom(form), ev.kind === "ISSUE" ? "নতুন share দেওয়া" : "Share ফেরত কেনা", (x): PoolChange[] => {
+        // The part of the price that was undrawn profit was never capital.
+        const profit = minPaisa(toPaisa(sold?.total ?? 0), maxPaisa(x.view!.standing.owners.undrawn, ZERO));
+        asCapital = fromPaisa(profit);
+        return [
+          ...(profit > ZERO ? [{ kind: "OWNERS_CAPITALISE" as const, amount: profit }] : []),
+          { kind: ev.kind === "ISSUE" ? "OWNERS_IN" : "OWNERS_OUT", amount: toPaisa(cost) },
+        ];
+      });
       now = plan.now;
     }
-    if (ev.kind === "BUYBACK") await assertMayBuyBack(workspaceId, cost);
+    if (ev.kind === "BUYBACK") await assertMayBuyBack(workspaceId, cost, way === "OWED" ? Math.max(0, sold!.undrawn) : 0);
 
     await poolTx(now, async (tx) => {
       const line = await writeLine(tx, workspaceId, {
@@ -230,6 +246,11 @@ export async function confirmShareEvent(slug: string, id: string, form: FormData
       if (!plan) return;
       if (ev.kind === "BUYBACK") await assertCash(tx, plan.now, cost);
       const { poolId, periodId } = await writePeriod(tx, plan);
+      if (asCapital > 0) {
+        await tx.ownerCapitalEvent.create({
+          data: { workspaceId, poolId, periodId, kind: "CAPITALISE", amount: asCapital, day: today, consent: parsed.data.consent! },
+        });
+      }
       await tx.ownerCapitalEvent.create({
         data: {
           workspaceId, poolId, periodId, kind: ev.kind === "ISSUE" ? "IN" : "OUT", amount: cost, day: today,
@@ -269,13 +290,13 @@ async function moveMoney(
 }
 
 /** Never with an investor's money, nor with what a supplier or lender is owed. */
-async function assertMayBuyBack(workspaceId: string, cost: number) {
+async function assertMayBuyBack(workspaceId: string, cost: number, sellerProfit: number) {
   const [treasury, earmark, suppliers, extra] = await Promise.all([
     treasuryBalance(workspaceId), investorEarmark(workspaceId), supplierDueTotal(workspaceId), extraHoldings(workspaceId),
   ]);
-  const free = round2(treasury - earmark.total - suppliers - (extra.debts ?? 0) - Math.max(0, (extra.batchInvestors ?? 0) - earmark.batch));
+  const free = round2(treasury - earmark.total - suppliers - (extra.debts ?? 0) - Math.max(0, (extra.batchInvestors ?? 0) - earmark.batch) - sellerProfit);
   if (free < cost) {
-    throw new PoolRefused(`দেনা আর investor-দের টাকা বাদে ট্রেজারিতে আছে ${Math.max(0, free).toFixed(2)}। এর বেশি দামে share ফেরত কেনা যাবে না।`);
+    throw new PoolRefused(`দেনা, বিক্রেতার না-তোলা লাভ আর investor-দের টাকা বাদে ট্রেজারিতে আছে ${Math.max(0, free).toFixed(2)}। এর বেশি দামে share ফেরত কেনা যাবে না।`);
   }
 }
 

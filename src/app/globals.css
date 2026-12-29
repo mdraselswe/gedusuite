@@ -332,6 +332,42 @@ html[lang="bn"] {
   }
 }
 
+/* An investor's paper sent straight to the printer (Ctrl+P): the sheets and
+   nothing around them, one to a page. Without this the menu's width pushed
+   them sideways and the right-hand side of every page was cut off. */
+@media print {
+  @page paper {
+    size: A4 portrait;
+    margin: 0;
+  }
+  .paper-print {
+    page: paper;
+  }
+  body:has(.paper-print) *:not(:has(.paper-print)):not(.paper-print):not(.paper-print *) {
+    display: none !important;
+  }
+  body:has(.paper-print),
+  body *:has(.paper-print) {
+    display: block !important;
+    position: static !important;
+    width: auto !important;
+    max-width: none !important;
+    height: auto !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    transform: none !important;
+    background: none !important;
+  }
+  .paper-print .sheet-preview > div {
+    display: block;
+  }
+  .paper-print [data-sheet-frame]:last-child {
+    break-after: auto;
+  }
+}
+
 /* ── Interaction states ─────────────────────────────────────────────── */
 
 /* Ensure every interactive element shows a focus ring for keyboard users. */

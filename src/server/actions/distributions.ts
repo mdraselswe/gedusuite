@@ -62,7 +62,7 @@ export async function createDistribution(
   }
   const d = parsed.data;
 
-  const stamp = await prisma.$transaction((tx) => poolStamp(tx, workspaceId));
+  const stamp = await poolStamp(prisma, workspaceId);
   // Normalization and the rounding remainder both live behind ownerShares — the
   // screens that tell an owner what their share is call the same function, so
   // what they read and what they're paid can't drift apart.

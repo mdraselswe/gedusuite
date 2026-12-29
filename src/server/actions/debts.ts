@@ -51,6 +51,8 @@ const DebtSchema = z.object({
   firstDue: day, everyDays: z.coerce.number().int().min(1).max(365), note: words(500),
 });
 
+import { assertOwnKey } from "@/lib/investors/secrets";
+
 /** A debt being talked about. Nothing is owed yet, so everything can change. */
 export async function saveDebt(slug: string, id: string | null, form: FormData): Promise<InvestorResult> {
   const gate = await gateFor(slug);
@@ -78,7 +80,9 @@ export async function saveDebt(slug: string, id: string | null, form: FormData):
       if (goods && !variant) return no("কোন পণ্য, বাছুন");
       if (id && (!was || was.status !== "DRAFT")) return no("শুধু খসড়া বদলানো যায়");
       if (was && was.kind !== d.kind) return no("ধরন বদলাতে হলে নতুন খসড়া বানান");
-      if (was?.boughtDay && Number(was.cost) !== d.cost) return no("অর্থদাতা মাল কিনে ফেলেছেন, তাঁর কেনা দাম আর বদলায় না");
+      if (was?.boughtDay && (Number(was.cost) !== d.cost || was.productVariantId !== variant?.id || was.quantity !== d.quantity)) {
+        return no("অর্থদাতা মাল কিনে ফেলেছেন। কোন মাল, কত পিস আর তাঁর কেনা দাম আর বদলায় না।");
+      }
       const data = {
         kind: d.kind, amount, cost: goods ? d.cost! : null, profit: goods ? d.profit! : null,
         productVariantId: variant?.id ?? null, quantity: goods ? d.quantity! : null, note: d.note ?? null,
@@ -151,6 +155,7 @@ export async function makeDebtReady(slug: string, id: string, form: FormData): P
     return { ok: false, error: "চুক্তিপত্রের নমুনা নিয়ে সতর্কতাটা পড়ে টিক দিন", field: "understood" };
   }
   try {
+    assertOwnKey();
     const row = await runSerializable(async (tx) => {
       const d = await tx.debt.findFirst({
         where: { id, workspaceId, status: "DRAFT" },
@@ -190,6 +195,8 @@ export async function reopenDebt(slug: string, id: string): Promise<InvestorResu
     const row = await runSerializable(async (tx) => {
       const d = await tx.debt.findFirst({ where: { id, workspaceId: gate.workspaceId, status: { in: ["READY", "SIGNED"] } } });
       if (!d) return no("এই চুক্তি আবার খসড়া করা যায় না");
+      // Signing was the sale: the goods are ours and the price is owed.
+      if (d.kind === "MURABAHA" && d.status === "SIGNED") return no("সই মানেই মাল কেনা হয়ে গেছে, তাই এটা আর খসড়া হয় না। মাল স্টকে তুলুন।");
       await tx.contractDocument.updateMany({ where: { debtId: id, kind: "CONTRACT" }, data: { status: "REPLACED" } });
       return tx.debt.update({ where: { id }, data: { status: "DRAFT", soldDay: null } });
     });

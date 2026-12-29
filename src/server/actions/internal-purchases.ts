@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireAccess } from "@/lib/authz";
-import { InsufficientTreasury, assertTreasuryCovers } from "@/lib/finance";
+import { InsufficientTreasury } from "@/lib/finance";
 import { ConcurrentWrite, runSerializable } from "@/lib/tx";
 import { removePartnerCredit, syncPartnerCredit } from "@/lib/partner-credit";
 import {
@@ -17,9 +17,9 @@ import { failed, type ActionFailure } from "@/lib/form";
 import { diffFields, recordActivity } from "@/lib/activity";
 import { dhakaDateField } from "@/lib/date-field";
 import { round2 } from "@/lib/money";
-import { equipmentRefusal } from "@/lib/investors/pool-guards";
+import { askBeforeSpending, assertSpendable, equipmentRefusal, type NeedsConfirm } from "@/lib/investors/pool-guards";
 
-export type ActionResult = { ok: true } | ActionFailure;
+export type ActionResult = { ok: true } | ActionFailure | NeedsConfirm;
 
 
 // Kept in the same order as the form's dropdown (internal-purchase-manager),
@@ -152,13 +152,15 @@ export async function createInternalPurchase(
   const cost = round2(d.cost * d.quantity);
   const unspread = await equipmentRefusal(workspaceId, { ...d, total: cost });
   if (unspread) return unspread;
+  const ask = paidFromTreasury ? await askBeforeSpending(workspaceId, formData, cost) : null;
+  if (ask) return ask;
 
   let itemId: string;
   try {
     itemId = await runSerializable(async (tx) => {
       // Inside the transaction so two people saving at once can't both spend
       // the same balance.
-      if (paidFromTreasury) await assertTreasuryCovers(tx, workspaceId, cost);
+      if (paidFromTreasury) await assertSpendable(tx, workspaceId, cost);
       const item = await tx.internalPurchase.create({
       data: {
         workspaceId,
@@ -269,6 +271,8 @@ export async function updateInternalPurchase(
   if (unspread) return unspread;
   const wasTreasuryFunded = existing.paidFromTreasury;
   const oldEntryAmount = existing.treasuryEntry ? Number(existing.treasuryEntry.amount) : 0;
+  const ask = paidFromTreasury ? await askBeforeSpending(workspaceId, formData, newCost - (wasTreasuryFunded ? oldEntryAmount : 0)) : null;
+  if (ask) return ask;
 
   try {
     await runSerializable(async (tx) => {
@@ -277,7 +281,7 @@ export async function updateInternalPurchase(
       // the old entry's amount is credited back: that money is being replaced,
       // not spent a second time.
       if (paidFromTreasury) {
-        await assertTreasuryCovers(
+        await assertSpendable(
           tx,
           workspaceId,
           newCost,

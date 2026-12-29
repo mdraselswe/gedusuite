@@ -91,6 +91,7 @@ export class Shop {
     createTreasuryEntry(this.slug, fd({ type: "OUT", amount, source: "খরচ", date, poolKind, confirmEarmark: "true" }));
 
   async contract(name: string, capital: number, over: object = {}) {
+    if ("kind" in over && over.kind === "MUSHARAKA") must(await investors.setInvestorSwitch(this.slug, "sharesEnabled", true));
     const investorId = must(await investors.saveInvestor(this.slug, null, fd({ ...DETAILS, name }))).id!;
     const id = must(await investors.saveContract(this.slug, null, fd({
       investorId, kind: "POOL_MUDARABA", capital, ratePercent: 50, termDays: 360, lockInDays: 0, exitNoticeDays: 0, ...over,
@@ -128,6 +129,12 @@ export class Shop {
   }
   pay = async (settlementId: string, amount: number) =>
     settlements.payProfit(this.slug, settlementId, fd({ amount, date: new Date().toISOString().slice(0, 10), requestKey: key() }));
+
+  /** Another way out than the contract's own, on paper and signed. */
+  async agreeRoute(exitId: string, route: string) {
+    const paper = must(await pools.agreeExitRoute(this.slug, exitId, fd({ route }))).id!;
+    must(await investors.signPaper(this.slug, paper, fd({ signedDay: new Date().toISOString().slice(0, 10), signedPlace: "ঢাকা", witnesses: "ক, খ" })));
+  }
 
   /** Where a contract stands right now, in taka. */
   async at(contractId: string) {

@@ -3,8 +3,9 @@ import { workspaceAccess } from "@/lib/authz";
 import { can } from "@/lib/rbac";
 import { prisma } from "@/lib/prisma";
 import { buildReport, parseRange } from "@/lib/reports";
-import { ownerShares } from "@/lib/investors/owner-shares";
+import { investorsDuring, ownerShares } from "@/lib/investors/owner-shares";
 import { dhakaDayKey } from "@/lib/dhaka-time";
+import { round2 } from "@/lib/money";
 import { ReportView } from "@/components/reports/report-view";
 import { serverT } from "@/lib/session";
 import { PageHeader } from "@/components/ui/page-header";
@@ -66,11 +67,13 @@ export default async function ReportsPage({
 
   // reports.ts knows partners only. With company shares the owners are whoever
   // held them while the money was made, a login or not.
+  // Investors have had their part of the profit before the owners divide it.
+  const [firstDay, lastDay] = isAllTime ? ["", "9999-12-31"] : [dhakaDayKey(dateRange.from), dhakaDayKey(dateRange.to)];
+  const investorShare = await investorsDuring(access.workspaceId, firstDay, lastDay);
   const { shares, cuts } = await ownerShares(access.workspaceId, {
-    kind: "RANGE", amount: report.kpis.netProfit,
-    from: isAllTime ? "" : dhakaDayKey(dateRange.from), to: isAllTime ? "9999-12-31" : dhakaDayKey(dateRange.to),
+    kind: "RANGE", amount: round2(report.kpis.netProfit - investorShare), from: firstDay, to: lastDay,
   });
-  if (shares) report.partnerShares = cuts.map(({ name, percent, effectivePercent, amount }) => ({ name, percent, effectivePercent, amount }));
+  if (shares || investorShare !== 0) report.partnerShares = cuts.map(({ name, percent, effectivePercent, amount }) => ({ name, percent, effectivePercent, amount }));
 
   return (
     <div className="space-y-6">
@@ -78,6 +81,7 @@ export default async function ReportsPage({
       <ReportView
         slug={slug}
         report={report}
+        investorShare={investorShare}
         from={dateRange.from.toISOString().slice(0, 10)}
         to={dateRange.to.toISOString().slice(0, 10)}
         isAllTime={isAllTime}

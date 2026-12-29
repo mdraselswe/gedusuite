@@ -2,9 +2,9 @@ import type { Prisma, ShareEventKind } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { round2 } from "@/lib/money";
 import { ConcurrentWrite } from "@/lib/tx";
-import { ZERO, fromPaisa, sumPaisa } from "./paisa";
+import { ZERO, fromPaisa, mulDiv, sumPaisa } from "./paisa";
 import { ownerBook, shareMoves } from "./owner-shares";
-import { SharesRefused, controlChanges, holdingsNow, totalShares, type Holdings, type ShareMove } from "./shares";
+import { SharesRefused, controlChanges, holdingsNow, splitByHoldings, totalShares, type Holdings, type ShareMove } from "./shares";
 
 /** Writing the ownership ledger. Every caller is inside poolTx. */
 
@@ -27,6 +27,33 @@ export async function settlePrior(workspaceId: string, way: PriorProfit): Promis
     throw new SharesRefused(`পুরোনো মালিকদের ${fromPaisa(whole).toFixed(2)} টাকা লাভ এখনো তোলা হয়নি। আগে ট্রেজারি থেকে বণ্টন করুন, বা অন্য পথ বাছুন।`);
   }
   return { settled: Object.fromEntries(left.map(([id, x]) => [id, fromPaisa(x)])), total: fromPaisa(whole) };
+}
+
+/**
+ * What becomes of a seller's undrawn profit. In the price: it goes with the
+ * shares, to the buyer, or out of the business along with the price paid.
+ * Separate: it stays theirs to draw. A loss always goes with the shares, since
+ * somebody with none left can't earn it back.
+ */
+export async function settleSold(
+  workspaceId: string, ev: { kind: "TRANSFER" | "BUYBACK"; fromId: string; toId: string | null; shares: number }, way: PriorProfit,
+): Promise<{ settled: Record<string, number>; total: number; undrawn: number }> {
+  const book = await ownerBook(workspaceId);
+  // By the ledger, not by today: shares already sold today count from tomorrow.
+  const holdings = holdingsNow(book?.moves ?? []);
+  const held = holdings.get(ev.fromId) ?? ZERO;
+  const left = book?.accounts.get(ev.fromId)?.left ?? ZERO;
+  const part = held > ZERO ? mulDiv(left, BigInt(ev.shares), held) : ZERO;
+  const undrawn = fromPaisa(part);
+  if (part === ZERO || (part > ZERO && way !== "IN_PRICE")) return { settled: {}, total: 0, undrawn };
+  if (ev.kind === "TRANSFER") return { settled: { [ev.fromId]: undrawn, [ev.toId!]: fromPaisa(-part) }, total: 0, undrawn };
+  if (part > ZERO) return { settled: { [ev.fromId]: undrawn }, total: undrawn, undrawn };
+  const staying = new Map([...holdings].filter(([id, n]) => id !== ev.fromId && n > ZERO));
+  if (!staying.size) return { settled: {}, total: 0, undrawn };
+  return {
+    settled: { [ev.fromId]: undrawn, ...Object.fromEntries([...splitByHoldings(-part, staying)].map(([id, x]) => [id, fromPaisa(x)])) },
+    total: 0, undrawn,
+  };
 }
 
 /** What an event would do, or a refusal: too few shares, or control changing unsaid. */

@@ -1,4 +1,4 @@
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import {
   businessCapitalSummary,
@@ -289,6 +289,9 @@ export async function investorEarmark(workspaceId: string, given?: PoolView | nu
  * the transaction: if it moved in between, the decision was about old figures.
  */
 export async function poolStamp(tx: Prisma.TransactionClient, workspaceId: string): Promise<string> {
+  const { investorsEnabled } = await tx.workspace.findUniqueOrThrow({ where: { id: workspaceId }, select: { investorsEnabled: true } });
+  // The shop's own books: an order put right in between changes a profit too.
+  const books = investorsEnabled ? await booksPrint(tx, workspaceId) : "";
   const [pool, period, txns, settlements, given, events, exits, shares, debts, lots, costs] = await Promise.all([
     tx.investmentPool.findUnique({ where: { openKey: workspaceId }, select: { id: true } }),
     tx.poolPeriod.aggregate({ where: { workspaceId, pool: { openKey: workspaceId } }, _max: { seq: true } }),
@@ -304,8 +307,30 @@ export async function poolStamp(tx: Prisma.TransactionClient, workspaceId: strin
   ]);
   return [
     pool?.id, period._max.seq, txns._count, txns._sum.amount, settlements, given._count, given._sum.totalAmount, events, exits, shares,
-    debts.map((d) => `${d.id}:${d._count.txns}`).join(","), lots._count, lots._sum.amount, costs._count, costs._sum.amount,
+    debts.map((d) => `${d.id}:${d._count.txns}`).join(","), lots._count, lots._sum.amount, costs._count, costs._sum.amount, books,
   ].join("|");
+}
+
+/**
+ * One short word for every row a profit or a valuation is read from. Most of
+ * these tables keep no "changed at", so it is made from the rows themselves.
+ */
+async function booksPrint(tx: Prisma.TransactionClient, workspaceId: string): Promise<string> {
+  const own = [
+    "Order", "Purchase", "InternalPurchase", "BoostDailySpend", "StockAdjustment", "PartnerTxn", "TreasuryEntry", "OutsideParcel",
+    "PoolEntryTag", "BadDebtDate", "InvestorExit", "InvestmentContract", "ContractTerms",
+  ];
+  const [ofOrder, ofProduct] = [["OrderItem", "OrderGift"], ["ProductVariant"]];
+  const parts = [
+    ...own.map((t) => Prisma.sql`SELECT md5(x::text) AS h FROM ${Prisma.raw(`"${t}"`)} x WHERE x."workspaceId" = ${workspaceId}`),
+    ...ofOrder.map((t) => Prisma.sql`SELECT md5(x::text) AS h FROM ${Prisma.raw(`"${t}"`)} x JOIN "Order" o ON o.id = x."orderId" WHERE o."workspaceId" = ${workspaceId}`),
+    Prisma.sql`SELECT md5(x::text) AS h FROM "Return" x JOIN "OrderItem" i ON i.id = x."orderItemId" JOIN "Order" o ON o.id = i."orderId" WHERE o."workspaceId" = ${workspaceId}`,
+    ...ofProduct.map((t) => Prisma.sql`SELECT md5(x::text) AS h FROM ${Prisma.raw(`"${t}"`)} x JOIN "Product" p ON p.id = x."productId" WHERE p."workspaceId" = ${workspaceId}`),
+  ];
+  const [row] = await tx.$queryRaw<{ h: string | null }[]>(
+    Prisma.sql`SELECT md5(string_agg(a.h, '' ORDER BY a.h COLLATE "C")) AS h FROM (${Prisma.join(parts, " UNION ALL ")}) a`,
+  );
+  return row.h ?? "";
 }
 
 /** Refuse a payout to the owners that would be made with investors' money. */

@@ -1,5 +1,7 @@
 /** Names for the figures on the investor screens and papers. One place, one wording. */
 export const LINE_LABEL: Record<string, string> = {
+  booksGap: "চলমান অর্ডার ও খাতার হিসাবের পার্থক্য",
+  replacedPart: "যাঁর অংশ এই চুক্তি নিচ্ছে, তাঁর মূলধন বাদ",
   treasury: "ট্রেজারি",
   withCourier: "কুরিয়ারের কাছে",
   cashNotDeposited: "জমা হয়নি এমন নগদ",
@@ -58,7 +60,7 @@ export const TAG_LABEL: Record<string, string> = {
   EXPENSE: "ব্যবসার খরচ",
   OTHER_INCOME: "অন্য আয়",
   OWNER_DRAW: "মালিকের তোলা",
-  CORRECTION: "গরমিল সংশোধন",
+  CORRECTION: "আগের ভুল এন্ট্রির সংশোধন",
   OWNER_SALARY: "মালিকের বেতন",
   OWNER_COST: "মালিকের ব্যক্তিগত খরচ বা অবহেলার লস",
   RELATED_PARTY: "মালিক বা আত্মীয়ের কাছ থেকে কেনা",
@@ -85,6 +87,12 @@ export const SHARE_EVENT_LABEL = {
   TRANSFER: "মালিক বদল",
   BUYBACK: "ব্যবসা ফেরত কিনল",
   CONVERT: "বিনিয়োগ থেকে share",
+} as const;
+
+/** The same question when an owner sells, about the seller's own undrawn part. */
+export const SOLD_LABEL = {
+  IN_PRICE: "দামের ভেতরে আছে, share-এর সাথে চলে যাবে",
+  OWED: "দামের বাইরে, বিক্রেতা পরে আলাদা তুলবেন",
 } as const;
 
 export const PRIOR_LABEL = {

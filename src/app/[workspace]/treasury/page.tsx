@@ -17,7 +17,7 @@ import { EarmarkNotice } from "@/components/investors/earmark-notice";
 import { ownersDistributable } from "@/lib/investors/owner-view";
 import { supplierDuesNow } from "@/lib/investors/debt-view";
 import { ownerShares } from "@/lib/investors/owner-shares";
-import { runningPool } from "@/lib/investors/pool-guards";
+import { fixableEntries, runningPool } from "@/lib/investors/pool-guards";
 import { PageHeader } from "@/components/ui/page-header";
 import { Money } from "@/components/ui/money";
 import { formatMoney, round2, toneForBalance } from "@/lib/money";
@@ -90,6 +90,7 @@ export default async function TreasuryPage({
 
   const { profit } = owners;
   const pool = await runningPool(workspaceId);
+  const fixable = pool ? await fixableEntries(workspaceId) : [];
 
   // Keep OVERDUE_PAYMENT notifications reconciled (7-day threshold).
   await refreshOverdueAlerts(workspaceId);
@@ -234,6 +235,7 @@ export default async function TreasuryPage({
         distributableProfit={owners.distributable}
         investorShare={owners.investorShare}
         poolOpen={!!pool}
+        fixable={fixable}
         netProfit={profit.netProfit}
         alreadyDistributed={profit.distributed}
         supplierDues={owedToSuppliers}

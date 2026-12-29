@@ -148,6 +148,10 @@ export function dayNumber(day: string): number {
   return ms / DAY_MS;
 }
 
+/** Which ways out a contract's own words allow. Selling to somebody else, or taking shares, has papers of its own. */
+export const routeInContract = (inContract: string, route: string) =>
+  ["TRANSFER", "SHARES", "CASH", inContract === "FIXED_INSTALMENTS" ? "INSTALMENTS" : "SELL_DOWN"].includes(route);
+
 export function addDays(day: string, days: number): string {
   return new Date((dayNumber(day) + days) * DAY_MS).toISOString().slice(0, 10);
 }
