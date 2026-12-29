@@ -78,7 +78,7 @@ async function dispatch(m: {
   actionType: string;
   slug: string;
   payload: Record<string, unknown>;
-}): Promise<{ ok: boolean; error?: string }> {
+}): Promise<{ ok: boolean; error?: string; confirm?: true }> {
   const res = await fetch("/api/mutations", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -123,8 +123,13 @@ export async function submitOrQueue(
 /** A queued write the server refused — kept so somebody can be told. */
 export type RejectedMutation = { actionType: string; error: string };
 
+/** One the server would do, but only after somebody has said yes to what it asks. */
+export type AskingMutation = { item: QueuedMutation; question: string };
+
 export type FlushResult = {
   flushed: number;
+  /** Still in the queue, untouched, until answered. */
+  asking: AskingMutation[];
   /**
    * Rejections are dropped from the queue (retrying won't change the answer)
    * but they are NOT dropped from the story. A purchase entered offline that
@@ -139,9 +144,14 @@ export async function flushQueue(): Promise<FlushResult> {
   const items = await listQueue();
   let flushed = 0;
   const rejected: RejectedMutation[] = [];
+  const asking: AskingMutation[] = [];
   for (const item of items) {
     try {
       const r = await dispatch(item);
+      if (r.confirm) {
+        asking.push({ item, question: r.error ?? "" });
+        continue;
+      }
       // Remove on success OR on a definitive server rejection (won't succeed on retry).
       if (r.ok || r.error) await removeItem(item.id);
       if (r.ok) flushed += 1;
@@ -150,5 +160,14 @@ export async function flushQueue(): Promise<FlushResult> {
       break; // offline again — leave the rest queued
     }
   }
-  return { flushed, rejected };
+  return { flushed, rejected, asking };
 }
+
+/** Send one again with the yes it was waiting for. Offline again, it stays queued and is asked about later. */
+export async function confirmQueued(item: QueuedMutation): Promise<{ ok: boolean; error?: string }> {
+  const r = await dispatch({ ...item, payload: { ...item.payload, confirmEarmark: "true" } });
+  if (r.ok || r.error) await removeItem(item.id);
+  return r;
+}
+
+export const dropQueued = (item: QueuedMutation) => removeItem(item.id);

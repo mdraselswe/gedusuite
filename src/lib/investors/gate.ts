@@ -4,7 +4,7 @@ import type { Access } from "@/lib/rbac";
 import { InsufficientTreasury, treasuryBalance } from "@/lib/finance";
 import { ConcurrentWrite } from "@/lib/tx";
 import { round2 } from "@/lib/money";
-import { Prisma } from "@prisma/client";
+import { Prisma, type InvestorTxnType } from "@prisma/client";
 import type { ActionFailure } from "@/lib/form";
 import type { Switch } from "./switches";
 import { PoolRefused } from "./pool-change";
@@ -32,6 +32,29 @@ export async function investorGate(
   }
   return { ok: true, access: gate.access, workspaceId: gate.access.workspaceId };
 }
+
+/** The part a contract's kind belongs to. A draft outlives its switch, so every step asks again. */
+export async function kindRefusal(db: Prisma.TransactionClient | typeof prisma, workspaceId: string, kind: string): Promise<ActionFailure | null> {
+  const part = kind === "BATCH_MUDARABA" ? "batchEnabled" : kind === "MUSHARAKA" ? "sharesEnabled" : null;
+  if (!part) return null;
+  const ws = await db.workspace.findUniqueOrThrow({ where: { id: workspaceId }, select: { batchEnabled: true, sharesEnabled: true } });
+  if (ws[part]) return null;
+  return { ok: false, error: part === "batchEnabled" ? "আগে সেটিং থেকে চালান মুদারাবা চালু করুন" : "আগে সেটিং থেকে মুশারাকা ও share চালু করুন" };
+}
+
+/**
+ * The line this very form has already written, if it has. A key met anywhere
+ * else is no proof that this was done, so it is refused and not called done.
+ */
+export async function alreadyWritten(
+  db: Prisma.TransactionClient | typeof prisma, requestKey: string, of: { workspaceId: string; contractId: string; type: InvestorTxnType },
+): Promise<{ id: string } | null> {
+  const row = await db.investorTxn.findUnique({ where: { requestKey }, select: { id: true, workspaceId: true, contractId: true, type: true } });
+  if (!row) return null;
+  if (row.workspaceId !== of.workspaceId || row.contractId !== of.contractId || row.type !== of.type) throw new PoolRefused(USED_KEY);
+  return row;
+}
+export const USED_KEY = "এই ফর্মটা অন্য কাজে ব্যবহার হয়ে গেছে। পাতাটা আবার খুলে চেষ্টা করুন।";
 
 /** Refusals a person should read, as an answer; anything else keeps throwing. */
 export function refused(e: unknown): ActionFailure {

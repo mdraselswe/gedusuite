@@ -2232,6 +2232,8 @@ model ContractDocument {
   signedPlace String?
   witnesses   String?
   scanUrl     String?
+  /// What signing this puts into force, as JSON. Nothing changes before that.
+  pending     String?  @db.Text
   lockedAt    DateTime @default(now())
   createdAt   DateTime @default(now())
 

@@ -67,9 +67,12 @@ export function ReportView({
   logoUrl,
   untaggedOrders,
   investorShare = 0,
+  otherGains = 0,
 }: {
   /** The investors' part of this period, taken off before the owners divide it. */
   investorShare?: number;
+  /** Lost stock found again and debt let go of: profit no sale made. */
+  otherGains?: number;
   slug: string;
   report: Report;
   from: string;
@@ -632,6 +635,11 @@ export function ReportView({
             <CardTitle className="text-base">
               Partner profit share — what this period earned
             </CardTitle>
+            {otherGains !== 0 && (
+              <p className="text-xs text-muted-foreground">
+                Lost stock found again and debt let go of, <Money value={otherGains} />, added
+              </p>
+            )}
             {investorShare !== 0 && (
               <p className="text-xs text-muted-foreground">
                 Investors&apos; part <Money value={investorShare} /> taken off first

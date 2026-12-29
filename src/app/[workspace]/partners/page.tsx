@@ -61,7 +61,7 @@ export default async function PartnersPage({
   // Both of those used to be missing here, so this table promised each partner
   // a cut of money the business had already spent.
   const { cuts, shares: byShares } = await ownerShares(workspaceId, {
-    kind: "EARNED", amount: round2(profit.netProfit - owners.investorShare),
+    kind: "EARNED", amount: round2(profit.netProfit + owners.waived + owners.found - owners.investorShare),
   });
   const cutById = new Map(cuts.map((c) => [c.partnerId, c]));
   const elsewhere = cuts.filter((c) => !c.partnerId);
@@ -148,6 +148,12 @@ export default async function PartnersPage({
             )}
             {profit.stockLoss !== 0 && (
               <FigureRow label="Damaged / lost stock" value={-profit.stockLoss} tone="muted" />
+            )}
+            {owners.found !== 0 && (
+              <FigureRow label="Lost stock found again" value={owners.found} tone="muted" />
+            )}
+            {owners.waived !== 0 && (
+              <FigureRow label="Debt lenders let go of" value={owners.waived} tone="muted" />
             )}
             {owners.investorShare !== 0 && (
               <FigureRow label="Investors' part of the profit" value={-owners.investorShare} tone="muted" />

@@ -82,7 +82,7 @@ export default async function InvestorPage({ params }: { params: Promise<{ works
       ...row,
       held: heldNow,
       papers: c.documents.map((d) => ({ ...d, kind: d.kind as DocumentKind, personal: d.kind === "CONTRACT" })),
-      left: round2(row.capital - total("HELD_IN") + total("HELD_RETURNED")),
+      left: round2(row.capital - total("HELD_IN") + total("HELD_RETURNED") - c.txns.filter((t) => t.type === "CAPITAL_IN" && t.via === "TRANSFER").reduce((n, t) => n + Number(t.amount), 0)),
       editable: {
         id: c.id, kind: c.kind, capital: row.capital, ratePercent: row.rate.bps / 100, termDays: c.termDays,
         investorWorks: c.investorWorks, extraTerms: c.extraTerms,

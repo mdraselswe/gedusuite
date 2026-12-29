@@ -19,6 +19,7 @@ import { MURABAHA_STEPS, debtLeft, installments, repayProblem, stepProblem, stoc
 import { debtDocument, debtReceipt, missingForDebt, type DebtPaper } from "@/lib/investors/debt-paper";
 import { movesOf } from "@/lib/investors/debt-view";
 import { businessOf, storePaper } from "@/lib/investors/documents";
+import { askBeforeSpending } from "@/lib/investors/pool-guards";
 import { assertFreeCash, investorGate, refused, type InvestorResult } from "@/lib/investors/gate";
 import { ZERO, fromPaisa, toPaisa } from "@/lib/investors/paisa";
 import { PoolRefused } from "@/lib/investors/pool-change";
@@ -348,6 +349,10 @@ async function moneyMove(slug: string, id: string, type: "RECEIVED" | "REPAID" |
   if (dhakaDayKey(parsed.data.date.at) > dhakaToday()) return { ok: false, error: "সামনের তারিখ দেওয়া যায় না", field: "date" };
   if (type === "WAIVED" && !parsed.data.note) return { ok: false, error: "কবে, কীভাবে ছাড় দিলেন লিখুন", field: "note" };
   try {
+    if (type === "REPAID" && !(await prisma.debtTxn.count({ where: { workspaceId: gate.workspaceId, debtId: id, requestKey: parsed.data.requestKey } }))) {
+      const ask = await askBeforeSpending(gate.workspaceId, form, parsed.data.amount ?? 0);
+      if (ask) return ask;
+    }
     const { row, again } = await runSerializable((tx) => move(tx, gate.workspaceId, id, type, parsed.data));
     if (!again) await log(gate.access, row, "UPDATE", { RECEIVED: "loan received", REPAID: `৳${parsed.data.amount} paid`, WAIVED: `৳${parsed.data.amount} let go by the lender` }[type]);
     return done(slug, id);

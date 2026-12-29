@@ -4,6 +4,7 @@ import { computeOrderTotals, orderNetProfit } from "@/lib/orders";
 import { allocateOrderLines } from "@/lib/product-report";
 import { STOCK_CONSUMING_STATUSES } from "@/lib/inventory";
 import { fifo, type StockMove } from "./lot-fifo";
+import { stockFixes } from "./stock-found";
 import { ZERO, splitPaisa, sumPaisa, toPaisa } from "./paisa";
 import { judgeOrder, type PoolOrder } from "./pool-profit";
 
@@ -64,11 +65,18 @@ export function stockMoves(rows: {
       }
     }
   }
+  // Found again after being written off: back to the very purchase it was lost from.
+  const foundOf = new Map<string, number>();
+  for (const f of stockFixes(rows.adjustments)) {
+    if (!f.lost || f.quantity <= 0 || !rows.variants.has(f.variantId)) continue;
+    foundOf.set(f.id, (foundOf.get(f.id) ?? 0) + f.quantity);
+    out.push({ kind: "BACK", key: adjKey(f.lost.id), day: f.day, order: f.createdAt.getTime(), variantId: f.variantId, quantity: f.quantity });
+  }
   for (const a of rows.adjustments) {
     if (!rows.variants.has(a.productVariantId)) continue;
     const base = { day: dhakaDayKey(a.date), order: a.createdAt.getTime(), variantId: a.productVariantId, quantity: Math.abs(a.delta) };
     // Counted up by hand: on the shelf, but nobody's batch.
-    if (a.delta > 0) out.push({ kind: "IN", purchaseId: adjKey(a.id), ...base });
+    if (a.delta > 0) out.push({ kind: "IN", purchaseId: adjKey(a.id), ...base, quantity: a.delta - (foundOf.get(a.id) ?? 0) });
     else {
       // Written off as the parcel was booked back in: that parcel's own pieces.
       const parcel = / — order /.test(a.reason ?? "")

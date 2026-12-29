@@ -121,7 +121,7 @@ export function ledgerProblems(view: PoolView, extra: HoldingsExtra): { key: str
   return out;
 }
 
-function refuseIf(problems: { message: string; items?: string[] }[]) {
+export function refuseIf(problems: { message: string; items?: string[] }[]) {
   if (problems.length) {
     throw new PoolRefused(problems.map((p) => p.message + (p.items?.length ? ` ${p.items.slice(0, 5).join("; ")}` : "")).join("\n"));
   }

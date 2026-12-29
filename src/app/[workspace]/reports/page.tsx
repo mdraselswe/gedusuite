@@ -3,7 +3,7 @@ import { workspaceAccess } from "@/lib/authz";
 import { can } from "@/lib/rbac";
 import { prisma } from "@/lib/prisma";
 import { buildReport, parseRange } from "@/lib/reports";
-import { investorsDuring, ownerShares } from "@/lib/investors/owner-shares";
+import { gainsDuring, investorsDuring, ownerShares } from "@/lib/investors/owner-shares";
 import { dhakaDayKey } from "@/lib/dhaka-time";
 import { round2 } from "@/lib/money";
 import { ReportView } from "@/components/reports/report-view";
@@ -69,11 +69,13 @@ export default async function ReportsPage({
   // held them while the money was made, a login or not.
   // Investors have had their part of the profit before the owners divide it.
   const [firstDay, lastDay] = isAllTime ? ["", "9999-12-31"] : [dhakaDayKey(dateRange.from), dhakaDayKey(dateRange.to)];
-  const investorShare = await investorsDuring(access.workspaceId, firstDay, lastDay);
+  const [investorShare, otherGains] = await Promise.all([
+    investorsDuring(access.workspaceId, firstDay, lastDay), gainsDuring(access.workspaceId, firstDay, lastDay),
+  ]);
   const { shares, cuts } = await ownerShares(access.workspaceId, {
-    kind: "RANGE", amount: round2(report.kpis.netProfit - investorShare), from: firstDay, to: lastDay,
+    kind: "RANGE", amount: round2(report.kpis.netProfit + otherGains - investorShare), from: firstDay, to: lastDay,
   });
-  if (shares || investorShare !== 0) report.partnerShares = cuts.map(({ name, percent, effectivePercent, amount }) => ({ name, percent, effectivePercent, amount }));
+  if (shares || investorShare !== 0 || otherGains !== 0) report.partnerShares = cuts.map(({ name, percent, effectivePercent, amount }) => ({ name, percent, effectivePercent, amount }));
 
   return (
     <div className="space-y-6">
@@ -82,6 +84,7 @@ export default async function ReportsPage({
         slug={slug}
         report={report}
         investorShare={investorShare}
+        otherGains={otherGains}
         from={dateRange.from.toISOString().slice(0, 10)}
         to={dateRange.to.toISOString().slice(0, 10)}
         isAllTime={isAllTime}

@@ -228,6 +228,7 @@ describe("money in, and the way out", () => {
     expect((await investorEarmark(shop.ws)).undrawn).toBe(10969.17);
     must(await shop.pay(one.id, 969.17));
     must(await investors.changeTerms(shop.slug, a.id, fd({ settlementEveryDays: 45, payoutMode: "PAY_EACH", lockInDays: 0, exitNoticeDays: 0, consent: "লিখিত সম্মতি আছে" })));
+    await shop.signLast(a.id);
     onDay("2027-07-01");
     const two = await shop.close(a.id);
     // Changed terms begin with the cycle after the one that was running.

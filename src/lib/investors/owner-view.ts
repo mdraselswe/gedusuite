@@ -18,6 +18,7 @@ import { heldIn } from "./gate";
 import { PoolRefused } from "./pool-change";
 import { totalDebt, waivedUpTo } from "./debt-view";
 import { batchCash, batchShareAtMost, loadBatches } from "./batch-data";
+import { stockBackSinceInvestors } from "./stock-back";
 
 /**
  * What the owners may call theirs once somebody else's money is in the till.
@@ -219,6 +220,8 @@ export type OwnersProfit = {
   investorShare: number;
   /** Debt lenders let go of: the business's gain, though no sale made it. */
   waived: number;
+  /** Goods booked as lost and found again since investors came in: that loss never was. */
+  found: number;
   /** What is left of the owners' part. The same as before with no investors. */
   distributable: number;
   /** The hard stop while a pool is open: the owners' undrawn profit. Null without one. */
@@ -227,19 +230,20 @@ export type OwnersProfit = {
 
 /** Profit still the owners' to hand out (৩.৪). */
 export async function ownersDistributable(workspaceId: string, given?: PoolView | null): Promise<OwnersProfit> {
-  const [profit, view, pools, settled, waived, batches] = await Promise.all([
+  const [profit, view, pools, settled, waived, batches, found] = await Promise.all([
     totalBusinessProfit(workspaceId),
     given === undefined ? loadPool(workspaceId) : given,
     closedPoolsShare(workspaceId),
     settledBefore(workspaceId),
     waivedUpTo(workspaceId),
     loadBatches(workspaceId),
+    stockBackSinceInvestors(workspaceId),
   ]);
   const closed = round2(pools + fromPaisa(batchShareAtMost(batches)));
   if (!view) {
     return {
-      profit, investorShare: closed, waived, limit: null,
-      distributable: closed || settled || waived ? round2(profit.distributableProfit + waived - closed - settled) : profit.distributableProfit,
+      profit, investorShare: closed, waived, found, limit: null,
+      distributable: closed || settled || waived || found ? round2(profit.distributableProfit + waived + found - closed - settled) : profit.distributableProfit,
     };
   }
   // Whichever is more: what has been earned on finished orders, or what it will
@@ -248,8 +252,8 @@ export async function ownersDistributable(workspaceId: string, given?: PoolView 
   const investorShare = round2(fromPaisa(sumPaisa(shares)) + closed);
   const limit = fromPaisa(view.standing.owners.undrawn);
   return {
-    profit, investorShare, waived, limit,
-    distributable: Math.min(round2(profit.distributableProfit + waived - investorShare - settled), limit),
+    profit, investorShare, waived, found, limit,
+    distributable: Math.min(round2(profit.distributableProfit + waived + found - investorShare - settled), limit),
   };
 }
 
@@ -319,6 +323,8 @@ async function booksPrint(tx: Prisma.TransactionClient, workspaceId: string): Pr
   const own = [
     "Order", "Purchase", "InternalPurchase", "BoostDailySpend", "StockAdjustment", "PartnerTxn", "TreasuryEntry", "OutsideParcel",
     "PoolEntryTag", "BadDebtDate", "InvestorExit", "InvestmentContract", "ContractTerms",
+    // What an investor has agreed or objected to decides what may be paid.
+    "SettlementAck",
   ];
   const [ofOrder, ofProduct] = [["OrderItem", "OrderGift"], ["ProductVariant"]];
   const parts = [

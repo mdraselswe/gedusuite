@@ -27,6 +27,7 @@ import { poolReconcile, type Reconciliation } from "./pool-reconcile";
 import { batchShare, loadBatches } from "./batch-data";
 import { withDeliveredDays } from "./delivered-day";
 import { loadTaggedGoods, piecesUsed } from "./tagged-goods";
+import { loadStockFixes, stockBackLater } from "./stock-back";
 
 /**
  * Reading the shop's own books into the investor engine.
@@ -147,7 +148,7 @@ export async function readBooks(workspaceId: string, pool: InvestmentPool | null
   ]);
 
   const tagged = (entity: string) => tagRows.filter((t) => t.entity === entity).map((t) => t.entityId);
-  const [partnerCosts, stockLosses, unitCosts] = await Promise.all([
+  const [partnerCosts, stockLosses, unitCosts, fixes] = await Promise.all([
     prisma.partnerTxn.findMany({
       where: { workspaceId, id: { in: tagged("PARTNER_TXN") }, type: "EXPENSE" },
       select: { id: true, amount: true, date: true },
@@ -157,6 +158,7 @@ export async function readBooks(workspaceId: string, pool: InvestmentPool | null
       select: { id: true, delta: true, date: true, productVariantId: true },
     }),
     variantCostMap(workspaceId),
+    loadStockFixes(workspaceId),
   ]);
 
   const orders = await withDeliveredDays(workspaceId, orderRows, new Map(dates.map((d) => [d.orderId, d.day])));
@@ -204,6 +206,8 @@ export async function readBooks(workspaceId: string, pool: InvestmentPool | null
     hand: hand.map((e): HandEntry => ({
       id: e.id, day: dhakaDayKey(e.date), type: e.type, amount: Number(e.amount), source: e.source, sincePool: afterPool(e),
     })),
+    /** Stock put right by hand, at cost. */
+    stockFixes: fixes.map((f) => ({ ...f, sincePool: afterPool(f) })),
     outside: round2(outside.reduce((s, o) => s + outsideShare(o), 0)),
     courierDifference: round2(payouts.reduce((s, r) => s + signed(r), 0)),
     distributed: round2(distributions.reduce((s, d) => s + Number(d.totalAmount), 0)),
@@ -392,7 +396,12 @@ function taggedLines(b: Books, from: string | null, to: string, asOf: string): T
     } else {
       const list = t.entity === "PARTNER_TXN" ? b.partnerCosts : b.stockLosses;
       const x = list.find((r) => r.id === t.entityId);
-      if (x && inside(dhakaDayKey(x.date))) push(Number(x.amount));
+      if (x && inside(dhakaDayKey(x.date))) {
+        push(Number(x.amount));
+        // Found again: whoever bore it alone is the one who gets it back.
+        const back = t.entity === "STOCK_ADJUSTMENT" ? stockBackLater(b.stockFixes, asOf, (f) => f.lost?.id === x.id) : 0;
+        if (back) push(Math.abs(back), back > 0 ? "IN" : "OUT");
+      }
     }
   }
   return out;
@@ -415,6 +424,8 @@ async function profitBetween(b: Books, from: string | null, to: string, asOf: st
     }),
     expenses: await operatingExpenses(b.workspaceId, range),
     tagged: taggedLines(b, from, to, asOf),
+    // On the day the loss was booked, like a returned order: it corrects that stretch and no other.
+    stockBack: stockBackLater(b.stockFixes, asOf, (f) => !!f.lost && (!from || f.lost.day >= from) && f.lost.day <= to),
     batchInvestors,
     batchNegligence: b.batches?.costs.some((c) => c.kind === "NEGLIGENCE") ? batchInvestors - theirs(false) : ZERO,
     waived: round2(b.waived.filter((w) => (!from || w.day >= from) && w.day <= to).reduce((s, w) => s + Number(w.amount), 0)),
@@ -495,7 +506,8 @@ export async function poolAt(b: Books, pool: LoadedPool, asOf: string): Promise<
     .reduce((s, h) => s + (h.type === "OUT" ? h.amount : -h.amount), 0);
   const owners: OwnersMoney = {
     capital:
-      dec(pool.periods[0].ownersBase) + event("IN") + event("DUE_TO_CAPITAL") + event("CAPITALISE") - event("OUT"),
+      dec(pool.periods[0].ownersBase) + event("IN") + event("DUE_TO_CAPITAL") + event("CAPITALISE") - event("OUT") +
+      toPaisa(stockBackLater(b.stockFixes, asOf, (f) => f.sincePool && !f.lost)),
     taken:
       toPaisa(b.distributed) + toPaisa(round2(drawn)) + event("CAPITALISE") +
       before.ownersOnly + sumPaisa(profits.map((p) => p.ownersOnly)),
@@ -570,7 +582,8 @@ export function reconcileNow(v: PoolView, extra: HoldingsExtra = {}): Reconcilia
   const start = (v.pool.periods[0].valuation as { flows?: Flows }).flows!;
   const now = flows(b);
   const expectedStock =
-    start.stock + (now.purchases - start.purchases) - (now.charged - start.charged) - (now.stockLoss - start.stockLoss);
+    start.stock + (now.purchases - start.purchases) - (now.charged - start.charged) - (now.stockLoss - start.stockLoss) +
+    stockBackLater(b.stockFixes, b.today, (f) => f.sincePool);
   // Counted in full on the shelf's side, but only a finished order is profit.
   const running = sumPaisa(
     v.periods.map((p) => p.profit.accrued - p.profit.profit),

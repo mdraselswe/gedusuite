@@ -11,6 +11,7 @@ import { Field, FormError, type FieldError } from "@/components/ui/field";
 import { confirmDialog } from "@/components/ui/confirm-dialog";
 import { cn } from "@/lib/utils";
 import { CONTRACT_KIND_INFO, type KindBadge } from "@/lib/investors/contract-kinds";
+import { askEarmark } from "@/components/investors/ask-earmark";
 import type { InvestorResult } from "@/lib/investors/gate";
 
 /** The badges somebody wears. Always the name as well as the colour. */
@@ -70,7 +71,8 @@ export function ActionForm({
     if (confirm && !(await confirmDialog({ title: submit, description: confirm }))) return;
     setBusy(true);
     try {
-      const r = await action(form);
+      const r = await askEarmark(form, action);
+      if (!r) return;
       if (!r.ok) {
         setError(r);
         toast.error(r.error);

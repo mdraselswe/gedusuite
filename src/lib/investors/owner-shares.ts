@@ -10,6 +10,7 @@ import { poolAt, readBooks } from "./pool-data";
 import { waivedUpTo } from "./debt-view";
 import { batchShare, loadBatches } from "./batch-data";
 import { ownersDistributable } from "./owner-view";
+import { stockBackSinceInvestors } from "./stock-back";
 import {
   holdingsAt, ownerEntitlements, ownerEras, payoutByLeft, splitByHoldings, totalShares,
   type Holdings, type OwnerAccount, type OwnerEra, type ShareMove,
@@ -34,11 +35,12 @@ export async function shareMoves(db: Db, workspaceId: string): Promise<ShareMove
 /** Profit of every order and cost dated up to a day, the way the app counts it. */
 async function profitUpTo(workspaceId: string, day: string): Promise<bigint> {
   const range = { from: new Date(0), to: dhakaDayEnd(day) };
-  const [orders, costs] = await Promise.all([
+  const [orders, costs, found] = await Promise.all([
     prisma.order.findMany({ where: { workspaceId, date: { lte: range.to } }, include: { items: { include: { returns: true } } } }),
     operatingExpenses(workspaceId, range),
+    stockBackSinceInvestors(workspaceId, day),
   ]);
-  return toPaisa(round2(round2(orders.reduce((s, o) => s + orderNetProfit(o), 0)) - costs.total));
+  return toPaisa(round2(round2(orders.reduce((s, o) => s + orderNetProfit(o), 0)) - costs.total + found));
 }
 
 /** The investors' part of that, by the same day. */
@@ -73,6 +75,17 @@ export async function investorsDuring(workspaceId: string, from: string, to: str
   return fromPaisa(until - before);
 }
 
+/** Profit of a stretch of days that no order or cost shows: lost stock found again, and debt let go of. */
+export async function gainsDuring(workspaceId: string, from: string, to: string): Promise<number> {
+  if (from > to) return 0;
+  const upTo = async (day: string) => {
+    const [found, waived] = await Promise.all([stockBackSinceInvestors(workspaceId, day), waivedUpTo(workspaceId, day)]);
+    return found + waived;
+  };
+  const [until, before] = await Promise.all([upTo(to), from ? upTo(dayBefore(from)) : 0]);
+  return round2(until - before);
+}
+
 export type OwnerBook = {
   people: { id: string; name: string; phone: string | null; partnerId: string | null; userId: string | null; investorId: string | null }[];
   moves: ShareMove[];
@@ -102,7 +115,7 @@ export async function ownerBook(workspaceId: string): Promise<OwnerBook | null> 
     upTo.push(made + toPaisa(waived) - theirs);
   }
   // The last stretch is whatever is left, so the parts always make the whole.
-  upTo.push(toPaisa(round2(owners.profit.netProfit + owners.waived - owners.investorShare)));
+  upTo.push(toPaisa(round2(owners.profit.netProfit + owners.waived + owners.found - owners.investorShare)));
   const eras = stretches.map((e, i) => ({ ...e, result: upTo[i] - (upTo[i - 1] ?? ZERO) }));
   const before = sumPaisa(given.map((g) => toPaisa(g.totalAmount.toString())));
   const accounts = ownerEntitlements(eras, [

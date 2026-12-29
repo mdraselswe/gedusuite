@@ -91,6 +91,9 @@ export async function entryKind(
     if (amount > left) {
       return { ok: false, field: "amount", error: `মালিকদের না-তোলা লাভ আছে ${left.toFixed(2)}। এর বেশি নিলে সেটা মূলধন, পুলের পাতা থেকে তুলুন।` };
     }
+    // Their profit may be on the shelf. What is in the till for investors is not theirs to take, asked or not.
+    const theirs = await earmarkWarning(workspaceId, amount);
+    if (theirs) return { ok: false, field: "amount", error: `${theirs} মালিকের তোলা এই টাকা থেকে হয় না।` };
   }
   if (kind !== "CORRECTION") return { kind };
   const fixesId = String(form.get("fixesId") ?? "");

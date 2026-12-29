@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireAccess } from "@/lib/authz";
 import { failed, checkboxField } from "@/lib/form";
@@ -11,7 +12,7 @@ import { dhakaDayKey, dhakaToday } from "@/lib/dhaka-time";
 import { runSerializable } from "@/lib/tx";
 import { encrypt } from "@/lib/crypto";
 import { round2 } from "@/lib/money";
-import { investorGate, refused, heldIn, assertFreeCash, type InvestorResult } from "@/lib/investors/gate";
+import { alreadyWritten, investorGate, kindRefusal, refused, heldIn, assertFreeCash, type InvestorResult } from "@/lib/investors/gate";
 import { SWITCHES, switchProblem, type Switch } from "@/lib/investors/switches";
 import { switchState } from "@/lib/investors/switch-state";
 import { CONTRACT_KIND_INFO } from "@/lib/investors/contract-kinds";
@@ -27,10 +28,11 @@ import {
 import { toPaisa } from "@/lib/investors/paisa";
 import { missingFields, signedShare } from "@/lib/investors/contract-document";
 import {
-  businessOf, contractDocument, contractPaper, erasePapers, nextPaperNumber, storePaper, termSettings,
+  businessOf, contractDocument, contractPaper, erasePapers, nextPaperNumber, openPaper, storePaper, termSettings, type Pending,
 } from "@/lib/investors/documents";
 import { addendumPaper } from "@/lib/investors/papers";
 import { assertOwnKey, openSecret } from "@/lib/investors/secrets";
+import { PoolRefused } from "@/lib/investors/pool-change";
 import { poolTx, problemsNow, readPoolNow } from "@/lib/investors/pool-write";
 
 const text = (max: number) => z.string().trim().max(max).optional().or(z.literal(""));
@@ -343,7 +345,10 @@ export async function cancelContract(slug: string, id: string): Promise<Investor
 
 const ChangeSchema = TermsSchema.extend({ consent: z.string().trim().min(5, "কে, কবে, কীভাবে সম্মতি দিলেন লিখুন").max(500) });
 
-/** New terms from the next cycle. The old row stays, so closed cycles keep their dates. */
+/**
+ * New terms from the next cycle, on paper. They are in force once both have
+ * signed it (signPaper); the old row stays, so closed cycles keep their dates.
+ */
 export async function changeTerms(slug: string, contractId: string, form: FormData): Promise<InvestorResult> {
   const gate = await investorGate(slug, "full");
   if (!gate.ok) return gate;
@@ -361,22 +366,29 @@ export async function changeTerms(slug: string, contractId: string, form: FormDa
   const { nextCycle } = await import("@/lib/investors/settlement");
   const effectiveDay = nextCycle(c, c.terms, c.settlements[0]?.asOfDay ?? null)?.day ?? null;
   if (!effectiveDay) return { ok: false, error: "এই চুক্তির আর কোনো চক্র বাকি নেই" };
+  // Its day has gone by, so no signature could be in time.
+  if (effectiveDay < dhakaToday()) return { ok: false, error: `${effectiveDay} তারিখের হিসাব এখনো বন্ধ হয়নি। আগে সেটা বন্ধ করুন, তারপর শর্ত বদলান।` };
   // Fixed for the life of the contract (৩.১৫).
   const batch = c.kind === "BATCH_MUDARABA";
   if (batch && next.payoutMode === "REINVEST") return { ok: false, error: BATCH_REINVEST, field: "payoutMode" };
   const terms = { ...(batch ? batchTerms(next) : next), shareToleranceBps: c.terms[0].shareToleranceBps };
+  try {
   await prisma.$transaction(async (tx) => {
-    await tx.contractTerms.create({ data: { ...terms, workspaceId: gate.workspaceId, contractId, effectiveDay, consent } });
     const number = await nextPaperNumber(tx, contractId, c.number, "ADDENDUM", "A");
     const head = { number, day: dhakaToday(), business: await businessOf(tx, gate.workspaceId), investor: c.investor.name, contractNumber: c.number };
-    await storePaper(tx, gate.workspaceId, contractId, addendumPaper(head, { from: termSettings(c.terms.at(-1)!), to: terms, effectiveDay }));
+    await storePaper(tx, gate.workspaceId, contractId, addendumPaper(head, { from: termSettings(c.terms.at(-1)!), to: terms, effectiveDay }), "READY", {
+      do: "TERMS", terms, effectiveDay, consent,
+    });
   });
+  } catch (e) {
+    return refused(e);
+  }
   await recordActivity(gate.access, {
     action: "UPDATE", entity: "InvestmentContract", entityId: contractId, entityLabel: c.number,
-    summary: `${c.number}: new terms after ${effectiveDay}`,
+    summary: `${c.number}: new terms after ${effectiveDay} put on paper`,
   });
   refresh(slug);
-  return { ok: true };
+  return { ok: true, message: `সংযোজনী তৈরি হয়েছে। ${effectiveDay} তারিখের মধ্যে দুই পক্ষের সই হলে তবেই নতুন শর্ত চালু হবে।` };
 }
 
 // ── The paper ───────────────────────────────────────────────────────
@@ -411,6 +423,8 @@ export async function makeReady(slug: string, id: string, form: FormData): Promi
     const now = await readPoolNow(workspaceId);
     const paper = await contractPaper(now, id, { business: { ...(await businessOf(prisma, workspaceId)), ...by }, plannedDay });
     if (!paper) return { ok: false, error: "চুক্তি পাওয়া যায়নি" };
+    const off = await kindRefusal(prisma, workspaceId, paper.kind);
+    if (off) return off;
     const missing = missingFields(paper);
     if (missing.length) return { ok: false, error: `এই ঘরগুলো বাকি: ${missing.join(", ")}` };
     // Its figures come from its own goods, not from the state of the whole shop.
@@ -483,10 +497,13 @@ export async function signContract(slug: string, id: string, form: FormData): Pr
       const c = await tx.investmentContract.findFirst({ where: { id, workspaceId, status: "READY" } });
       const paper = c && (await tx.contractDocument.findFirst({ where: { contractId: id, kind: "CONTRACT", status: "READY" } }));
       if (!paper) return null;
+      const off = await kindRefusal(tx, workspaceId, c.kind);
+      if (off) return off;
       if (d.signedDay < dhakaDayKey(paper.lockedAt)) return "early" as const;
       await tx.contractDocument.update({ where: { id: paper.id }, data: { status: "SIGNED", ...d, scanUrl: d.scanUrl || null } });
       return tx.investmentContract.update({ where: { id }, data: { status: "SIGNED" } });
     });
+    if (row && row !== "early" && "error" in row) return row;
     if (row === "early") return { ok: false, error: "চুক্তিপত্র তৈরির আগের তারিখে সই হতে পারে না", field: "signedDay" };
     if (!row) return { ok: false, error: "আগে চুক্তিপত্র সইয়ের জন্য তৈরি করুন" };
     await recordActivity(gate.access, {
@@ -499,7 +516,25 @@ export async function signContract(slug: string, id: string, form: FormData): Pr
   }
 }
 
-/** The signatures on an addendum, or on any other paper that followed the contract. */
+/** What a paper promised, done now that it is signed. Throws when it is too late for it. */
+async function putIntoForce(tx: Prisma.TransactionClient, workspaceId: string, contractId: string, signedDay: string, p: Pending) {
+  const c = await tx.investmentContract.findFirst({ where: { id: contractId, workspaceId }, include: { settlements: { orderBy: { cycle: "desc" }, take: 1 } } });
+  if (c?.status !== "ACTIVE") throw new PoolRefused("চুক্তিটি আর চালু নেই, তাই এই সংযোজনী কার্যকর হবে না");
+  if (p.do === "OVER_LOSS") {
+    await tx.investmentContract.update({ where: { id: contractId }, data: { overLossConsent: p.consent } });
+    return;
+  }
+  // A cycle that has begun runs on what was agreed when it began.
+  if (signedDay > p.effectiveDay || (c.settlements[0] && c.settlements[0].asOfDay > p.effectiveDay)) {
+    throw new PoolRefused(`এই শর্ত ${p.effectiveDay} থেকে চালু হওয়ার কথা ছিল, তার আগে সই হয়নি। শর্ত বদলের সংযোজনী আবার বানান।`);
+  }
+  await tx.contractTerms.create({ data: { ...p.terms, workspaceId, contractId, effectiveDay: p.effectiveDay, consent: p.consent } });
+}
+
+/**
+ * The signatures on an addendum, or on any other paper that followed the
+ * contract. Whatever the paper changes, it changes here and not before.
+ */
 export async function signPaper(slug: string, documentId: string, form: FormData): Promise<InvestorResult> {
   const gate = await investorGate(slug, "full");
   if (!gate.ok) return gate;
@@ -507,13 +542,23 @@ export async function signPaper(slug: string, documentId: string, form: FormData
   if (!parsed.success) return failed(parsed.error);
   const d = parsed.data;
   if (d.signedDay > dhakaToday()) return { ok: false, error: "সামনের তারিখ দেওয়া যায় না", field: "signedDay" };
-  const n = await prisma.contractDocument.updateMany({
-    where: { id: documentId, workspaceId: gate.workspaceId, status: "READY", kind: { in: ["ADDENDUM", "RECEIPT", "EXIT"] } },
-    data: { status: "SIGNED", ...d, scanUrl: d.scanUrl || null },
-  });
-  if (!n.count) return { ok: false, error: "এই কাগজে সই লেখার কিছু নেই" };
+  try {
+    const problem = await runSerializable(async (tx) => {
+      const doc = await tx.contractDocument.findFirst({
+        where: { id: documentId, workspaceId: gate.workspaceId, status: "READY", kind: { in: ["ADDENDUM", "RECEIPT", "EXIT"] } },
+      });
+      if (!doc) return { error: "এই কাগজে সই লেখার কিছু নেই" };
+      if (d.signedDay < (openPaper(doc.bodyEnc)?.day ?? dhakaDayKey(doc.lockedAt))) return { error: "কাগজ তৈরির আগের তারিখে সই হতে পারে না", field: "signedDay" };
+      if (doc.pending) await putIntoForce(tx, gate.workspaceId, doc.contractId!, d.signedDay, JSON.parse(doc.pending) as Pending);
+      await tx.contractDocument.update({ where: { id: documentId }, data: { status: "SIGNED", ...d, scanUrl: d.scanUrl || null } });
+      return null;
+    });
+    if (problem) return { ok: false, ...problem };
+  } catch (e) {
+    return refused(e);
+  }
   await recordActivity(gate.access, { action: "UPDATE", entity: "ContractDocument", entityId: documentId, summary: `Paper signed on ${d.signedDay}` });
-  refresh(slug);
+  revalidatePath(`/${slug}`, "layout");
   return { ok: true };
 }
 
@@ -540,18 +585,21 @@ export async function receiveMoney(slug: string, contractId: string, form: FormD
   const d = parsed.data;
   try {
     const done = await runSerializable(async (tx) => {
-      const again = await tx.investorTxn.findUnique({ where: { requestKey: d.requestKey } });
+      const again = await alreadyWritten(tx, d.requestKey, { workspaceId, contractId, type: "HELD_IN" });
       if (again) return { id: again.id, c: null };
       const c = await tx.investmentContract.findFirst({
         where: { id: contractId, workspaceId }, include: { investor: { select: { name: true } } },
       });
       if (!c) return { error: "চুক্তি পাওয়া যায়নি" };
       if (c.status !== "SIGNED" && c.status !== "ACTIVE") return { error: "চুক্তিতে সই না হলে টাকা জমা নেওয়া যায় না" };
+      const off = await kindRefusal(tx, workspaceId, c.kind);
+      if (off) return { error: off.error };
+      // A part bought from somebody else is capital the till never saw.
       const got = await tx.investorTxn.groupBy({
-        by: ["type"], where: { contractId, type: { in: ["HELD_IN", "HELD_RETURNED"] } }, _sum: { amount: true },
+        by: ["type"], where: { contractId, OR: [{ type: { in: ["HELD_IN", "HELD_RETURNED"] } }, { type: "CAPITAL_IN", via: "TRANSFER" }] }, _sum: { amount: true },
       });
       const sum = (t: string) => Number(got.find((g) => g.type === t)?._sum.amount ?? 0);
-      const left = round2(Number(c.capital) - sum("HELD_IN") + sum("HELD_RETURNED"));
+      const left = round2(Number(c.capital) - sum("HELD_IN") + sum("HELD_RETURNED") - sum("CAPITAL_IN"));
       if (d.amount > left) return { error: `এই চুক্তিতে আর ${left.toFixed(2)} টাকা জমা নেওয়া যাবে`, field: "amount" };
       const txn = await tx.investorTxn.create({
         data: {
@@ -593,7 +641,7 @@ export async function returnHeldMoney(slug: string, contractId: string, form: Fo
   const d = parsed.data;
   try {
     const done = await runSerializable(async (tx) => {
-      const again = await tx.investorTxn.findUnique({ where: { requestKey: d.requestKey } });
+      const again = await alreadyWritten(tx, d.requestKey, { workspaceId, contractId, type: "HELD_RETURNED" });
       if (again) return { id: again.id, c: null };
       const c = await tx.investmentContract.findFirst({
         where: { id: contractId, workspaceId }, include: { investor: { select: { name: true } } },

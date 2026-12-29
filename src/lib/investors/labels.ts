@@ -24,7 +24,7 @@ export const LINE_LABEL: Record<string, string> = {
 export const CAUSE_LABEL: Record<string, string> = {
   runningOrders: "চলমান অর্ডার, এখনো লাভে ধরা হয়নি",
   pendingOrders: "Pending অর্ডারের টাকা",
-  stock: "স্টকের হাতে করা সংশোধন ও গড় দামের ওঠানামা",
+  stock: "স্টকের গড় দামের ওঠানামা",
   courierPayouts: "কুরিয়ার payout-এর গরমিল",
   orderDrift: "পুরোনো অর্ডারের অমিল",
   corrections: "ট্রেজারির গরমিল সংশোধন",
@@ -37,6 +37,7 @@ export const PROFIT_LINE_LABEL: Record<string, string> = {
   internalPurchases: "ভাড়া, বেতন, সরঞ্জামসহ ভেতরের খরচ",
   miscExpense: "পার্টনারদের লেখা অন্য খরচ",
   stockLoss: "নষ্ট, হারানো বা উপহারের মাল",
+  stockBack: "হারানো ধরা মাল, যা পরে পাওয়া গেছে",
   handWrittenExpense: "ট্রেজারিতে হাতে লেখা খরচ",
   otherIncome: "অন্য আয়",
   debtWaived: "অর্থদাতা দেনায় যে ছাড় দিয়েছেন",

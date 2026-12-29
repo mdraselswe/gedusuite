@@ -16,12 +16,12 @@ import { batchAt, partOf, type Batches } from "@/lib/investors/batch-data";
 import { COST_ENTITIES, batchCycle, batchProblems, costSources, freeToBuy, untouched } from "@/lib/investors/batch-cycle";
 import { addDays, rateOf } from "@/lib/investors/contract-rules";
 import { businessOf, nextPaperNumber, storePaper } from "@/lib/investors/documents";
-import { heldIn, investorGate, refused, type InvestorResult } from "@/lib/investors/gate";
-import { ZERO, fromPaisa, sumPaisa, toPaisa } from "@/lib/investors/paisa";
+import { USED_KEY, heldIn, investorGate, refused, type InvestorResult } from "@/lib/investors/gate";
+import { ZERO, fromPaisa, minPaisa, sumPaisa, toPaisa } from "@/lib/investors/paisa";
 import { exitPaper, receiptPaper } from "@/lib/investors/papers";
 import { PoolRefused } from "@/lib/investors/pool-change";
 import { assertCash, contractForCycle, dueCycle, poolTx, readPoolNow, writeCycle } from "@/lib/investors/pool-write";
-import { schedule, type TermsRow } from "@/lib/investors/settlement";
+import { schedule, termsOn, type TermsRow } from "@/lib/investors/settlement";
 
 /**
  * Money on one batch of goods (ফেজ ১২): starting it, buying with it, what else
@@ -62,6 +62,12 @@ export async function startBatch(slug: string, contractId: string): Promise<Inve
     const now = await readPoolNow(workspaceId);
     const today = now.books.today;
     if (c.endDay && today >= c.endDay) return no("চুক্তির মেয়াদ শেষ, নতুন টাকা খাটানো যাবে না");
+    // Their loss stopped at the capital that was in, and the owners bore the rest.
+    // More capital on the same contract would be handed that rest as well.
+    const was = now.books.batches?.contracts.some((x) => x.id === contractId) ? batchAt(now.books.batches, contractId) : null;
+    if (was && minPaisa(was.profit, was.accruedProfit) < -was.capital) {
+      return no("এই চালানে লস তাঁর মূলধনের চেয়ে বেশি হয়ে গেছে, বাড়তি লস মালিকদের। এখানে নতুন টাকা নিলে সেই লস তাঁর ঘাড়ে পড়বে। আমানত ফেরত দিয়ে নতুন চুক্তি করুন।");
+    }
     const held = await poolTx(now, async (tx) => {
       const amount = await heldIn(tx, workspaceId, contractId);
       if (amount <= 0) return no("খাটানোর মতো আমানত নেই");
@@ -107,7 +113,8 @@ export async function buyForBatch(slug: string, contractId: string, form: FormDa
   if (!parsed.success) return failed(parsed.error);
   const d = parsed.data;
   try {
-    if (await prisma.investmentLot.findUnique({ where: { requestKey: d.requestKey } })) return done(slug);
+    const again = await prisma.investmentLot.findUnique({ where: { requestKey: d.requestKey } });
+    if (again) return again.contractId === contractId ? done(slug) : { ok: false, error: USED_KEY };
     const c = await batchContract(workspaceId, contractId, "ACTIVE");
     const variant = await prisma.productVariant.findFirst({
       where: { id: d.productVariantId, product: { workspaceId } }, select: { id: true, attributes: true, product: { select: { name: true } } },
@@ -196,15 +203,18 @@ export async function addBatchCost(slug: string, contractId: string, form: FormD
   const [entity, entityId] = d.source.split(":");
   if (!COST_ENTITIES.includes(entity as "BOOST") || !entityId) return { ok: false, error: "খরচটি পাওয়া যায়নি", field: "source" };
   try {
-    if (await prisma.investmentCostLink.findUnique({ where: { requestKey: d.requestKey } })) return done(slug);
+    const again = await prisma.investmentCostLink.findUnique({ where: { requestKey: d.requestKey } });
+    if (again) return again.contractId === contractId && again.kind === "COST" ? done(slug) : { ok: false, error: USED_KEY };
     const c = await batchContract(workspaceId, contractId, "ACTIVE");
     const now = await readPoolNow(workspaceId);
     const source = (await costSources(workspaceId, c.startDay)).find((s) => s.entity === entity && s.id === entityId);
     if (!source) return { ok: false, error: "চালান শুরুর পরের কোনো খরচ বাছুন", field: "source" };
     if (d.amount > source.left) return { ok: false, error: `এই খরচের ${source.left.toFixed(2)} এখনো কোনো চালানে ধরা হয়নি, এর বেশি নয়`, field: "amount" };
+    // A closed cycle keeps its figures, so what comes late is the open one's.
+    const closed = await prisma.investmentSettlement.count({ where: { contractId, asOfDay: { gte: source.day } } });
     // The stamp covers these rows, so two of them can't both take the last of it.
     const row = await poolTx(now, (tx) => tx.investmentCostLink.create({
-      data: { workspaceId, contractId, kind: "COST", day: source.day, amount: d.amount, entity, entityId, note: d.note, requestKey: d.requestKey },
+      data: { workspaceId, contractId, kind: "COST", day: closed ? now.books.today : source.day, amount: d.amount, entity, entityId, note: d.note, requestKey: d.requestKey },
     }));
     await recordActivity(gate.access, { action: "CREATE", entity: "InvestmentCostLink", entityId: row.id, entityLabel: c.number, summary: `৳${d.amount} of "${source.label}" charged to ${c.number}` });
     return done(slug);
@@ -222,7 +232,8 @@ export async function coverNegligence(slug: string, contractId: string, form: Fo
   if (!parsed.success) return failed(parsed.error);
   const d = parsed.data;
   try {
-    if (await prisma.investmentCostLink.findUnique({ where: { requestKey: d.requestKey } })) return done(slug);
+    const again = await prisma.investmentCostLink.findUnique({ where: { requestKey: d.requestKey } });
+    if (again) return again.contractId === contractId && again.kind === "NEGLIGENCE" ? done(slug) : { ok: false, error: USED_KEY };
     const c = await batchContract(workspaceId, contractId, "ACTIVE");
     const now = await readPoolNow(workspaceId);
     const lines = batchAt(now.books.batches!, contractId).lines;
@@ -309,7 +320,7 @@ export async function endBatch(slug: string, contractId: string, form: FormData)
       }
       const parts = { value, profitPart: fromPaisa(at.undrawn), capitalPart: fromPaisa(at.left) };
       await storePaper(tx, workspaceId, contractId, exitPaper(await headFor(tx, c, "EXIT", "E", today), {
-        ...parts, put: fromPaisa(at.capital), result: fromPaisa(at.total), route: "CASH", payWithin: c.terms.at(-1)!.exitPayWithinDays, partial: false, batch: true,
+        ...parts, put: fromPaisa(at.capital), received: fromPaisa(at.taken), worth: value, result: fromPaisa(at.total), route: "CASH", payWithin: termsOn(c.terms, today).exitPayWithinDays, partial: false, batch: true,
       }));
       await tx.investorExit.create({
         data: { workspaceId, contractId, status: "PAYING", route: "CASH", noticeDay: today, readyDay: today, valueDay: today, reason: parsed.data.consent, ...parts, entitledAtValue: fromPaisa(at.total) },

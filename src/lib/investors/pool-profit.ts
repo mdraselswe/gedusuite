@@ -186,6 +186,8 @@ export type PoolProfitInput = {
   batchNegligence?: bigint;
   /** Debt a lender chose to let go of. */
   waived?: number;
+  /** Goods booked as lost in this stretch and since found. */
+  stockBack?: number;
 };
 
 export type PoolProfit = {
@@ -239,6 +241,7 @@ export function poolProfit(input: PoolProfitInput): PoolProfit {
     { key: "internalPurchases", amount: -toPaisa(input.expenses.internalPurchaseSpend) },
     { key: "miscExpense", amount: -toPaisa(input.expenses.miscExpense) },
     { key: "stockLoss", amount: -toPaisa(input.expenses.stockLoss) },
+    { key: "stockBack", amount: toPaisa(input.stockBack ?? 0) },
     { key: "handWrittenExpense", amount: ofKind("EXPENSE") },
     { key: "otherIncome", amount: ofKind("OTHER_INCOME") },
     { key: "debtWaived", amount: toPaisa(input.waived ?? 0) },

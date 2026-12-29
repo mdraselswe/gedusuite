@@ -37,8 +37,8 @@ export function ContractSteps(p: Props) {
       {s.overLoss && canManage && (
         <Fold title="লস তাঁর মূলধনের চেয়ে বেশি: সিদ্ধান্ত লিখুন" open>
           <ActionForm
-            action={(f) => settleOverLoss(slug, c.id, f)} submit="সিদ্ধান্ত সেভ করুন"
-            confirm="তাঁর লস তাঁর মূলধনেই থামবে, বাকি লস ব্যবসার মালিকদের। এটা আর ফেরানো যাবে না।"
+            action={(f) => settleOverLoss(slug, c.id, f)} submit="সংযোজনী বানান"
+            confirm="একটা সংযোজনী তৈরি হবে। দুই পক্ষের সই লেখার পর তাঁর লস তাঁর মূলধনেই থামবে, বাকি লস ব্যবসার মালিকদের।"
           >
             <LongBox name="consent" label="সব অংশীদার কবে, কীভাবে মেনে নিলেন যে বাকি লস মালিকদের" required />
           </ActionForm>
@@ -161,6 +161,7 @@ function SettlementSteps({ slug, x, today, statementTo }: { slug: string; x: Set
         <Fold title={`লাভ দিন (সর্বোচ্চ ${formatMoney(x.payable, { exact: true })})`} open={x.due > x.paid}>
           <ActionForm action={(f) => payProfit(slug, x.id, f)} submit="টাকা দিন" confirm="টাকাটা ট্রেজারি থেকে বেরিয়ে যাবে।">
             <MoneyBoxes max={x.payable} defaultAmount={Math.min(x.payable, Math.max(0, Math.round((x.due - x.paid) * 100) / 100)) || undefined} />
+            {x.reinvest && <LongBox name="consent" label="চুক্তিতে লাভ মূলধনে যোগ হওয়ার কথা। নগদ কবে, কীভাবে চাইলেন" required />}
           </ActionForm>
         </Fold>
       )}
@@ -192,10 +193,11 @@ function LiveSteps({ slug, c, s, sheet }: Props) {
         </ActionForm>
       </Fold>
       <Fold title="শর্ত বদলান (পরের চক্র থেকে)">
-        <ActionForm action={(f) => changeTerms(slug, c.id, f)} submit="নতুন শর্ত সেভ করুন">
+        {s.next?.late ? <p className="text-sm text-muted-foreground">আগে {bn(s.next.day)} তারিখের হিসাব বন্ধ করুন, তারপর শর্ত বদলানো যাবে।</p> : <ActionForm action={(f) => changeTerms(slug, c.id, f)} submit="সংযোজনী বানান">
+          <p className="text-xs text-muted-foreground">নতুন শর্ত চালু হবে সংযোজনীতে দুই পক্ষের সইয়ের তথ্য লেখার পর। {s.next && `সই লাগবে ${bn(s.next.day)} তারিখের মধ্যে।`}</p>
           <TermsBoxes terms={c.editable.terms} mode={mode} setMode={setMode} fixed batch={!!s.batch} />
           <LongBox name="consent" label="দুই পক্ষের সম্মতি: কবে, কীভাবে" required />
-        </ActionForm>
+        </ActionForm>}
       </Fold>
       {!s.batch && !s.exits.some((e) => e.status === "NOTICE" || e.status === "PAYING") && (
         <Fold title="টাকা তোলার নোটিশ">
@@ -290,7 +292,10 @@ function ExitSteps({ slug, s, sheet, today, canManage, e }: Props & { e: Contrac
               )}
               {route === "SELL_DOWN" && <NumberBox name="amount" label="এবার কত দেবেন" hint={`আজ পুরো মূল্য ${formatMoney(s.value, { exact: true })}`} required />}
               {route === "TRANSFER" && (
-                <PickBox name="buyerContractId" label="ক্রেতার সই হওয়া চুক্তি" required options={s.buyers.map((b) => ({ value: b.id, label: b.label }))} />
+                <>
+                  <PickBox name="buyerContractId" label="ক্রেতার সই হওয়া চুক্তি" required options={s.buyers.map((b) => ({ value: b.id, label: b.label }))} />
+                  <TextBox name="buyerConsent" label="আজকের দামে ক্রেতার সম্মতি: কবে, কীভাবে" hint={`আজকের দাম ${formatMoney(s.value, { exact: true })}, এটাই তাঁর মূলধন হবে। তাঁর চুক্তির অঙ্ক এর সমান হলে ফাঁকা রাখা যায়।`} />
+                </>
               )}
             </div>
           )}

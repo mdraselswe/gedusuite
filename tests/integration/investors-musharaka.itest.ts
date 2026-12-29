@@ -112,6 +112,8 @@ describe("musharaka", () => {
     onDay("2027-04-02");
     expect(await settlements.closeCycle(shop.slug, m.id)).toMatchObject({ ok: false, error: expect.stringContaining("মূলধনের চেয়ে বেশি") });
     must(await pools.settleOverLoss(shop.slug, m.id, fd({ consent: "সবাই বসে মেনে নিলাম" })));
+    expect(await settlements.closeCycle(shop.slug, m.id)).toMatchObject({ ok: false });
+    await shop.signLast(m.id);
     expect(await pools.settleOverLoss(shop.slug, m.id, fd({ consent: "সবাই বসে মেনে নিলাম" }))).toMatchObject({ ok: false });
     expect(Number((await shop.close(m.id)).entitled)).toBe(-100000);
   });

@@ -164,6 +164,8 @@ export type PoolScreen = Awaited<ReturnType<typeof poolScreen>>;
 export type SettlementLine = {
   id: string; cycle: number; day: string; change: number; due: number; paid: number;
   state: AckState; silentFrom: string | null; payable: number; latest: boolean;
+  /** Their contract turns it into capital: cash only if they ask. */
+  reinvest: boolean;
   sentDay: string | null; late: { day: string; note: string } | null;
 };
 
@@ -192,7 +194,7 @@ export async function contractState(now: PoolNowData, c: ContractForCycle) {
       id: s.id, cycle: s.cycle, day: s.asOfDay, change: round2(Number(s.entitled) - Number(s.previousEntitled)), due: Number(s.due), paid,
       state: ackState(s.ack, now.books.today), silentFrom: s.ack ? silentFrom(s.ack.sentDay, s.ack.disputeDays) : null,
       payable: i === 0 && live ? Math.min(fromPaisa(allowed), fromPaisa(at!.undrawn)) : 0, latest: i === 0,
-      sentDay: s.ack?.sentDay ?? null, late: s.ack?.lateDay ? { day: s.ack.lateDay, note: s.ack.lateNote ?? "" } : null,
+      reinvest: s.payoutMode === "REINVEST", sentDay: s.ack?.sentDay ?? null, late: s.ack?.lateDay ? { day: s.ack.lateDay, note: s.ack.lateNote ?? "" } : null,
     };
   });
   const signedPapers = new Set(

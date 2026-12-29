@@ -130,6 +130,12 @@ export class Shop {
   pay = async (settlementId: string, amount: number) =>
     settlements.payProfit(this.slug, settlementId, fd({ amount, date: new Date().toISOString().slice(0, 10), requestKey: key() }));
 
+  /** Both have signed the newest page that was waiting for it. */
+  async signLast(contractId: string) {
+    const paper = await prisma.contractDocument.findFirstOrThrow({ where: { contractId, kind: "ADDENDUM", status: "READY" }, orderBy: { createdAt: "desc" } });
+    must(await investors.signPaper(this.slug, paper.id, fd({ signedDay: new Date().toISOString().slice(0, 10), signedPlace: "ঢাকা", witnesses: "ক, খ" })));
+  }
+
   /** Another way out than the contract's own, on paper and signed. */
   async agreeRoute(exitId: string, route: string) {
     const paper = must(await pools.agreeExitRoute(this.slug, exitId, fd({ route }))).id!;

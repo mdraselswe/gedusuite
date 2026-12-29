@@ -13,7 +13,7 @@ import { addDailySpend } from "@/server/actions/boosting";
 
 // Dispatcher for the offline write queue. Each handler is an existing server
 // action; RBAC + validation run inside them (the request carries the session).
-type Handler = (slug: string, fd: FormData) => Promise<{ ok: boolean; error?: string }>;
+type Handler = (slug: string, fd: FormData) => Promise<{ ok: boolean; error?: string; confirm?: true }>;
 
 const HANDLERS: Record<string, Handler> = {
   "purchase.create": createPurchase,
@@ -116,7 +116,11 @@ export async function POST(req: NextRequest) {
 
   const result = await handler(slug, fd);
 
-  if (key) {
+  if (key && result.confirm) {
+    // A question, not an answer: nothing was written, so the same request may
+    // come back with a yes.
+    await prisma.processedMutation.delete({ where: { requestId: key } });
+  } else if (key) {
     // Recorded so a later replay gets this same answer back rather than
     // re-running the write.
     await prisma.processedMutation.update({

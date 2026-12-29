@@ -8,7 +8,7 @@ import { recordActivity } from "@/lib/activity";
 import { paidOnField } from "@/lib/investors/paid-on";
 import { dhakaDayKey, dhakaToday } from "@/lib/dhaka-time";
 import { round2 } from "@/lib/money";
-import { investorGate, refused, type InvestorResult } from "@/lib/investors/gate";
+import { alreadyWritten, investorGate, refused, type InvestorResult } from "@/lib/investors/gate";
 import { PoolRefused } from "@/lib/investors/pool-change";
 import { fromPaisa, minPaisa, toPaisa } from "@/lib/investors/paisa";
 import { poolAt } from "@/lib/investors/pool-data";
@@ -177,6 +177,7 @@ export async function resolveDispute(slug: string, settlementId: string, form: F
 const PaySchema = z.object({
   amount: z.coerce.number().positive("টাকার অঙ্ক দিন").max(9_999_999_999).transform(round2),
   date: paidOnField, method: z.string().trim().max(60).optional(), requestKey: z.string().min(8).max(80),
+  consent: z.string().trim().max(500).optional(),
 });
 
 /** Hand over settled profit: only from the latest cycle, and only what may go today. */
@@ -188,8 +189,10 @@ export async function payProfit(slug: string, settlementId: string, form: FormDa
   if (!parsed.success) return failed(parsed.error);
   const d = parsed.data;
   try {
-    if (await prisma.investorTxn.findUnique({ where: { requestKey: d.requestKey } })) return { ok: true };
-    const [s, now] = [await settlementOf(workspaceId, settlementId), await readPoolNow(workspaceId)];
+    // The stamp comes first: an objection written down after it stops the payment.
+    const now = await readPoolNow(workspaceId);
+    const s = await settlementOf(workspaceId, settlementId);
+    if (s && (await alreadyWritten(prisma, d.requestKey, { workspaceId, contractId: s.contractId, type: "PROFIT_PAID" }))) return { ok: true };
     const batch = s?.contract.kind === "BATCH_MUDARABA" ? now.books.batches : null;
     if (!s || !(batch || now.view)) return { ok: false, error: "হিসাবটি পাওয়া যায়নি" };
     const later = await prisma.investmentSettlement.count({ where: { contractId: s.contractId, cycle: { gt: s.cycle } } });
@@ -197,6 +200,11 @@ export async function payProfit(slug: string, settlementId: string, form: FormDa
     const at = batch ? batchAt(batch, s.contractId) : now.view!.standing.contracts.get(s.contractId);
     const c = s.contract;
     if (!at || c.status !== "ACTIVE") return { ok: false, error: "চুক্তিটি চালু অবস্থায় নেই" };
+    // Their contract says it becomes capital, so cash instead is theirs to ask for.
+    const instead = s.payoutMode === "REINVEST" ? (d.consent ?? "") : null;
+    if (instead !== null && instead.length < 5) {
+      return { ok: false, field: "consent", error: "চুক্তিতে লাভ মূলধনে যোগ হওয়ার কথা। নগদ দিতে হলে তিনি কবে, কীভাবে চাইলেন লিখুন।" };
+    }
     const allowed = payableNow({
       payable: toPaisa((s.snapshot as { payable: number }).payable),
       paid: toPaisa(round2(s.txns.filter((t) => t.type === "PROFIT_PAID").reduce((n, t) => n + Number(t.amount), 0))),
@@ -215,7 +223,7 @@ export async function payProfit(slug: string, settlementId: string, form: FormDa
       const t = await tx.investorTxn.create({
         data: {
           workspaceId, investorId: c.investorId, contractId: c.id, type: "PROFIT_PAID", amount: d.amount,
-          date: d.date.at, dateHasTime: d.date.hasTime, day: dhakaDayKey(d.date.at), method: d.method || null,
+          date: d.date.at, dateHasTime: d.date.hasTime, day: dhakaDayKey(d.date.at), method: d.method || null, note: instead,
           periodId: batch ? null : now.view!.periods.at(-1)!.row.id, settlementId, requestKey: d.requestKey,
           treasuryEntry: {
             create: {

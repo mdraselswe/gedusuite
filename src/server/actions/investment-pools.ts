@@ -10,7 +10,7 @@ import { paidOnField } from "@/lib/investors/paid-on";
 import { dhakaDayKey, dhakaToday } from "@/lib/dhaka-time";
 import { round2 } from "@/lib/money";
 import type { WorkspaceAccess } from "@/lib/authz";
-import { investorGate, refused, heldIn, type InvestorResult } from "@/lib/investors/gate";
+import { USED_KEY, alreadyWritten, investorGate, kindRefusal, refused, heldIn, type InvestorResult } from "@/lib/investors/gate";
 import { checksFrom } from "@/lib/investors/pool-checks";
 import { shareMoves } from "@/lib/investors/owner-shares";
 import { PRIOR_PROFIT, eventEffect, holderOfInvestor, settlePrior, writeLine } from "@/lib/investors/share-write";
@@ -26,9 +26,11 @@ import {
   assertExitCash,
   contractForCycle,
   interimCycle,
+  ledgerProblems,
   planPeriod,
   poolTx,
   readPoolNow,
+  refuseIf,
   writeCycle,
   writePeriod,
   type Checks,
@@ -37,9 +39,10 @@ import {
 } from "@/lib/investors/pool-write";
 import { advanceRoom, exitDue } from "@/lib/investors/pool-data";
 import { batchAt } from "@/lib/investors/batch-data";
+import { batchProblems } from "@/lib/investors/batch-cycle";
 import { maxPaisa } from "@/lib/investors/paisa";
 import { businessOf, nextPaperNumber, storePaper, termSettings } from "@/lib/investors/documents";
-import { exitPaper, receiptPaper, releasePaper, routePaper } from "@/lib/investors/papers";
+import { boughtPartPaper, exitPaper, overLossPaper, receiptPaper, releasePaper, routePaper } from "@/lib/investors/papers";
 import { schedule, termsOn } from "@/lib/investors/settlement";
 import { correctionProblem } from "@/lib/investors/pool-guards";
 import { ROUTE_LABEL } from "@/lib/investors/labels";
@@ -142,6 +145,8 @@ export async function putMoneyToWork(slug: string, contractId: string, form: For
     const c = await prisma.investmentContract.findFirst({ where: { id: contractId, workspaceId }, ...withInvestor });
     if (!c || !["SIGNED", "ACTIVE"].includes(c.status)) return { ok: false, error: "চুক্তিটি টাকা খাটানোর অবস্থায় নেই" };
     if (c.kind === "BATCH_MUDARABA") return { ok: false, error: "চালানের টাকা চালানের পাতা থেকে খাটে" };
+    const off = await kindRefusal(prisma, workspaceId, c.kind);
+    if (off) return off;
     const held = await prisma.$transaction((tx) => heldIn(tx, workspaceId, contractId));
     if (held <= 0) return { ok: false, error: "খাটানোর মতো আমানত নেই" };
     const first = c.status === "SIGNED";
@@ -204,7 +209,8 @@ export async function changeOwnersCapital(slug: string, form: FormData): Promise
   if (!parsed.success) return failed(parsed.error);
   const d = parsed.data;
   try {
-    if (await prisma.ownerCapitalEvent.findUnique({ where: { requestKey: d.requestKey } })) return done(slug);
+    const again = await prisma.ownerCapitalEvent.findUnique({ where: { requestKey: d.requestKey } });
+    if (again) return again.workspaceId === workspaceId && again.kind === d.kind ? done(slug) : { ok: false, error: USED_KEY };
     const partner = d.kind === "CAPITALISE" ? null : await prisma.partner.findFirst({ where: { id: d.partnerId || "-", workspaceId } });
     if (d.kind !== "CAPITALISE" && !partner) return { ok: false, error: "কোন পার্টনার, বাছুন", field: "partnerId" };
     const plan = await planPeriod(workspaceId, checksFrom(form), "মালিকদের মূলধন", (now) => {
@@ -265,7 +271,7 @@ export async function reinvestProfit(slug: string, contractId: string, form: For
   if (!parsed.success) return failed(parsed.error);
   const d = parsed.data;
   try {
-    if (await prisma.investorTxn.findUnique({ where: { requestKey: d.requestKey } })) return done(slug);
+    if (await alreadyWritten(prisma, d.requestKey, { workspaceId, contractId, type: "PROFIT_REINVESTED" })) return done(slug);
     const c = await activeContract(workspaceId, contractId);
     if (c.kind === "BATCH_MUDARABA") return { ok: false, error: "চালানের লাভ চালানের মূলধনে যোগ হয় না। নতুন চালানের জন্য নতুন চুক্তি করুন।" };
     const forCycle = (await contractForCycle(workspaceId, contractId))!;
@@ -298,7 +304,8 @@ export async function reinvestProfit(slug: string, contractId: string, form: For
 
 /**
  * A partner's loss has gone past their capital, and everybody has agreed the
- * owners carry what is over. Until this is written nothing can be settled.
+ * owners carry what is over: on paper here, in force once it is signed
+ * (signPaper). Until then nothing can be settled.
  */
 export async function settleOverLoss(slug: string, contractId: string, form: FormData): Promise<InvestorResult> {
   const gate = await investorGate(slug, "full");
@@ -306,11 +313,20 @@ export async function settleOverLoss(slug: string, contractId: string, form: For
   const { workspaceId } = gate;
   const parsed = z.object({ consent }).safeParse(get(form));
   if (!parsed.success) return failed(parsed.error);
-  const now = await readPoolNow(workspaceId);
-  if (!now.view?.standing.contracts.get(contractId)?.overLoss) return { ok: false, error: "এই চুক্তিতে মূলধনের বেশি লস নেই" };
-  const c = await prisma.investmentContract.update({ where: { id: contractId, workspaceId }, data: { overLossConsent: parsed.data.consent } });
-  await log(gate.access, "InvestmentContract", contractId, c.number, `Loss past the capital under ${c.number} goes to the owners, by agreement`);
-  return done(slug);
+  try {
+    const now = await readPoolNow(workspaceId);
+    const at = now.view?.standing.contracts.get(contractId);
+    if (!at?.overLoss) return { ok: false, error: "এই চুক্তিতে মূলধনের বেশি লস নেই" };
+    const capital = now.view!.money.find((m) => m.contractId === contractId)!.capital;
+    const c = await activeContract(workspaceId, contractId);
+    const id = await poolTx(now, async (tx) => (await storePaper(tx, workspaceId, contractId, overLossPaper(
+      await headFor(tx, c, "ADDENDUM", "A", now.books.today), { capital: fromPaisa(capital), loss: fromPaisa(-at.total), consent: parsed.data.consent },
+    ), "READY", { do: "OVER_LOSS", consent: parsed.data.consent })).id);
+    await log(gate.access, "InvestmentContract", contractId, c.number, `Loss past the capital under ${c.number} to go to the owners, put on paper`);
+    return { ...done(slug, id), message: "সংযোজনী তৈরি হয়েছে। দুই পক্ষের সই লিখলে তবেই সিদ্ধান্তটা কার্যকর হবে।" } as InvestorResult;
+  } catch (e) {
+    return refused(e);
+  }
 }
 
 async function activeContract(workspaceId: string, id: string) {
@@ -330,12 +346,14 @@ export async function payAdvance(slug: string, contractId: string, form: FormDat
   if (!parsed.success) return failed(parsed.error);
   const d = parsed.data;
   try {
-    if (await prisma.investorTxn.findUnique({ where: { requestKey: d.requestKey } })) return done(slug);
+    if (await alreadyWritten(prisma, d.requestKey, { workspaceId, contractId, type: "PROFIT_ADVANCE" })) return done(slug);
     const c = await activeContract(workspaceId, contractId);
     const now = await readPoolNow(workspaceId);
     const batch = c.kind === "BATCH_MUDARABA" && now.books.batches ? batchAt(now.books.batches, contractId) : null;
     const at = batch ?? now.view?.standing.contracts.get(contractId);
     if (!at) return { ok: false, error: "চুক্তিটি পুলে নেই" };
+    // What stops a cycle from being closed makes a guess at its profit worse still.
+    refuseIf(batch ? await batchProblems(now.books.batches!, contractId) : ledgerProblems(now.view!, now.extra));
     if (batch) {
       // Their capital is in goods: ahead of time there is only the profit that looks to be coming.
       const most = maxPaisa(maxPaisa(batch.total, batch.accrued) - batch.taken, toPaisa(0));
@@ -417,7 +435,7 @@ export async function cancelExitNotice(slug: string, exitId: string): Promise<In
 
 const ExitSchema = z.object({
   route: z.enum(["CASH", "INSTALMENTS", "SELL_DOWN", "TRANSFER", "SHARES"]).default("CASH"),
-  consent, amount: z.string().optional(), buyerContractId: z.string().optional(), requestKey: key,
+  consent, amount: z.string().optional(), buyerContractId: z.string().optional(), buyerConsent: z.string().trim().max(500).optional(), requestKey: key,
 });
 
 const SharesSchema = z.object({
@@ -529,6 +547,13 @@ export async function settleExit(slug: string, exitId: string, form: FormData): 
     const value = fromPaisa(at.value);
     if (buyer) {
       if (value > Number(buyer.capital)) return { ok: false, error: `এই অংশের দাম ${value.toFixed(2)}, ক্রেতার চুক্তি তার চেয়ে কম টাকার` };
+      // They signed for one figure and this is another: the capital they will have is asked of them, not assumed.
+      if (value !== Number(buyer.capital) && (d.buyerConsent ?? "").length < 5) {
+        return {
+          ok: false, field: "buyerConsent",
+          error: `আজকের দাম ${value.toFixed(2)}, ক্রেতার চুক্তিতে লেখা ${Number(buyer.capital).toFixed(2)}। তাঁর মূলধন হবে ${value.toFixed(2)}: এতে তিনি কবে, কীভাবে রাজি হলেন লিখুন।`,
+        };
+      }
       checkShare(buyer, at.value, plan.next.ownersCapital + sumPaisa(plan.next.shares.map((s) => s.capital)));
     }
 
@@ -541,6 +566,8 @@ export async function settleExit(slug: string, exitId: string, form: FormData): 
 
     await poolTx(plan.now, async (tx) => {
       const row = { workspaceId, c, name: c.investor.name, exitId };
+      const before = await soFar(tx, c.id);
+      const payWithin = termsOn(c.terms, today).exitPayWithinDays;
       if (interim.needed) {
         const s = await writeCycle(tx, forCycle, today, interim.figures, { payoutDay: true, mode: interim.terms.payoutMode, userId: gate.access.userId });
         // Taking the money is agreeing to the figures it was paid on.
@@ -566,8 +593,8 @@ export async function settleExit(slug: string, exitId: string, form: FormData): 
         }
         const once = exit.partialAmount !== null;
         await storePaper(tx, workspaceId, c.id, exitPaper(await headFor(tx, c, "EXIT", "E", today), {
-          value: total, profitPart: fromPaisa(w.profitPart), capitalPart: fromPaisa(w.capitalPart), put: await putIn(tx, c.id),
-          result: fromPaisa(at.total), route: "CASH", payWithin: c.terms.at(-1)!.exitPayWithinDays, partial: true,
+          value: total, profitPart: fromPaisa(w.profitPart), capitalPart: fromPaisa(w.capitalPart), ...before, worth: value,
+          result: fromPaisa(at.total), route: "CASH", payWithin, partial: true,
         }));
         await tx.investorExit.update({
           where: { id: exitId },
@@ -582,11 +609,16 @@ export async function settleExit(slug: string, exitId: string, form: FormData): 
       if (bought) assertExitCash(plan.now, c.id, fromPaisa(bought.over));
       const { poolId, periodId, lines } = await writePeriod(tx, plan);
       await storePaper(tx, workspaceId, c.id, exitPaper(await headFor(tx, c, "EXIT", "E", today), {
-        value, profitPart: fromPaisa(at.undrawn), capitalPart: fromPaisa(at.capital), put: await putIn(tx, c.id), result: fromPaisa(at.total),
-        route: route === "SELL_DOWN" ? "CASH" : route, payWithin: c.terms.at(-1)!.exitPayWithinDays, partial: false,
+        value, profitPart: fromPaisa(at.undrawn), capitalPart: fromPaisa(at.capital), ...before, worth: value, result: fromPaisa(at.total),
+        route: route === "SELL_DOWN" ? "CASH" : route, payWithin, partial: false,
       }));
       if (buyer) {
         await writeReceipt(tx, buyer, plan, { amount: value, boughtFrom: c.number, valuation: lines, received: [{ day: today, amount: value, method: `${c.number}-এর অংশ কেনা` }] });
+        if (value !== Number(buyer.capital)) {
+          await storePaper(tx, workspaceId, buyer.id, boughtPartPaper(await headFor(tx, buyer, "ADDENDUM", "A", today), {
+            signed: Number(buyer.capital), capital: value, from: c.number, consent: d.buyerConsent!,
+          }));
+        }
       }
       await tx.investorExit.update({
         where: { id: exitId },
@@ -629,10 +661,11 @@ export async function settleExit(slug: string, exitId: string, form: FormData): 
   }
 }
 
-/** Capital they have put in with money of their own. */
-async function putIn(tx: Prisma.TransactionClient, contractId: string) {
-  const r = await tx.investorTxn.aggregate({ where: { contractId, type: "CAPITAL_IN" }, _sum: { amount: true } });
-  return Number(r._sum.amount ?? 0);
+/** Capital they have put in with money of their own, and everything they have had back. */
+async function soFar(tx: Prisma.TransactionClient, contractId: string) {
+  const got = await tx.investorTxn.groupBy({ by: ["type"], where: { contractId }, _sum: { amount: true } });
+  const sum = (...types: string[]) => round2(got.filter((g) => types.includes(g.type)).reduce((n, g) => n + Number(g._sum.amount ?? 0), 0));
+  return { put: sum("CAPITAL_IN"), received: sum("PROFIT_PAID", "PROFIT_ADVANCE", "CAPITAL_RETURN", "EXIT_PAID") };
 }
 
 async function buyerFor(workspaceId: string, id: string | undefined, sellerId: string) {
@@ -651,7 +684,9 @@ export async function payExit(slug: string, exitId: string, form: FormData): Pro
   if (!parsed.success) return failed(parsed.error);
   const d = parsed.data;
   try {
-    if (await prisma.investorTxn.findUnique({ where: { requestKey: d.requestKey } })) return done(slug);
+    const whose = await prisma.investorExit.findFirst({ where: { id: exitId, workspaceId }, select: { contractId: true } });
+    if (!whose) return { ok: false, error: "শোধ করার মতো পাওনা নেই" };
+    if (await alreadyWritten(prisma, d.requestKey, { workspaceId, contractId: whose.contractId, type: "EXIT_PAID" })) return done(slug);
     const exit = await prisma.investorExit.findFirst({ where: { id: exitId, workspaceId, status: "PAYING", value: { not: null } } });
     if (!exit) return { ok: false, error: "শোধ করার মতো পাওনা নেই" };
     const c = await prisma.investmentContract.findFirstOrThrow({ where: { id: exit.contractId }, ...withInvestor });
@@ -703,11 +738,8 @@ export async function finaliseExit(slug: string, exitId: string): Promise<Invest
     await poolTx(now, async (tx) => {
       await tx.investorExit.update({ where: { id: exitId }, data: { finalAdjustment: adj, finalisedDay: now.books.today } });
       await tx.investmentContract.update({ where: { id: c.id }, data: { frozenEntitled: round2(Number(c.frozenEntitled) + adj) } });
-      const got = await tx.investorTxn.groupBy({ by: ["type"], where: { contractId: c.id }, _sum: { amount: true } });
-      const sum = (...types: string[]) => round2(got.filter((g) => types.includes(g.type)).reduce((n, g) => n + Number(g._sum.amount ?? 0), 0));
       await storePaper(tx, workspaceId, c.id, releasePaper(await headFor(tx, c, "RELEASE", "L", now.books.today), {
-        value: Number(exit.value), adjustment: adj, paid: round2(Number(exit.value) - due), startDay: c.startDay!, put: sum("CAPITAL_IN"),
-        received: sum("PROFIT_PAID", "PROFIT_ADVANCE", "CAPITAL_RETURN", "EXIT_PAID"),
+        value: Number(exit.value), adjustment: adj, paid: round2(Number(exit.value) - due), startDay: c.startDay!, ...(await soFar(tx, c.id)),
       }));
     });
     await log(gate.access, "InvestorExit", exitId, c.number, `Last correction for ${c.number}: ৳${adj}`);

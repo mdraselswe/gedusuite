@@ -9,6 +9,7 @@ import { sumPaisa, toPaisa } from "./paisa";
 import { grossValuation, poolSettingsOf } from "./pool-data";
 import { valuationLines } from "./pool-valuation";
 import type { PoolNowData } from "./pool-write";
+import { assertOwnKey } from "./secrets";
 
 /** Keeping papers: what was locked is stored whole, encrypted, and only ever read back. */
 
@@ -104,9 +105,23 @@ export async function nextPaperNumber(db: Db, contractId: string, contractNumber
   return `${contractNumber}-${letter}${(await db.contractDocument.count({ where: { contractId, kind } })) + 1}`;
 }
 
-export async function storePaper(db: Db, workspaceId: string, of: string | { debtId: string }, doc: Doc, status = "READY") {
+/** What a signature puts into force. Kept with the paper that says it, and nowhere else until then. */
+export type Pending =
+  | { do: "TERMS"; terms: TermSettings; effectiveDay: string; consent: string }
+  | { do: "OVER_LOSS"; consent: string };
+
+export async function storePaper(
+  db: Db, workspaceId: string, of: string | { debtId: string }, doc: Doc, status = "READY", pending: Pending | null = null,
+) {
+  assertOwnKey();
+  if (pending) {
+    // Written again: the one nobody signed is no longer on offer.
+    await db.contractDocument.updateMany({
+      where: { workspaceId, contractId: of as string, status: "READY", pending: { startsWith: `{"do":"${pending.do}"` } }, data: { status: "REPLACED" },
+    });
+  }
   return db.contractDocument.create({
-    data: { workspaceId, ...(typeof of === "string" ? { contractId: of } : of), kind: doc.kind, number: doc.number, version: doc.version, status, bodyEnc: encrypt(JSON.stringify(doc)) },
+    data: { workspaceId, ...(typeof of === "string" ? { contractId: of } : of), kind: doc.kind, number: doc.number, version: doc.version, status, bodyEnc: encrypt(JSON.stringify(doc)), pending: pending && JSON.stringify(pending) },
   });
 }
 

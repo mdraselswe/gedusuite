@@ -8,6 +8,7 @@ import { FILTER_LABEL, HISTORY_EVENTS, type HistoryRow } from "./history";
 import { LINE_LABEL, PROFIT_LINE_LABEL, ROUTE_LABEL, SHARE_EVENT_LABEL } from "./labels";
 import { shareBps } from "./pool-valuation";
 import { toPaisa } from "./paisa";
+import { round2 } from "@/lib/money";
 import type { SettlementSnapshot } from "./pool-write";
 
 /** The papers that follow a contract: receipt, statement, change of terms, leaving. */
@@ -114,13 +115,13 @@ export function statementPaper(h: PaperHead, s: StatementFigures): Doc {
         ...(s.profit > 0 ? [["এবার লাভ", tk(s.profit, true)]] : []),
         ...(s.loss !== 0 ? [["এবার লস", tk(-Math.abs(s.loss), true)]] : []),
         ["এখন পর্যন্ত মোট ফল", tk(s.entitled, true)],
-        ["আগে নেওয়া লাভ", tk(s.taken)],
-        ["এবার দেওয়া হবে", tk(s.due)],
       ],
     },
     {
       t: "table", right: [1],
       rows: [
+        ["আগে নেওয়া লাভ", tk(s.taken)],
+        ["এবার দেওয়া হবে", tk(s.due)],
         ["মূলধন এখন (লস বাদে)", tk(s.snapshot.capital)],
         [s.mode === "PAY_EACH" ? "এবার দেওয়ার পর না-তোলা লাভ" : "জমা থাকা লাভ", tk(undrawn > 0 ? undrawn : 0)],
         ["সেদিন তাঁর পুরো অংশের মূল্য", tk(s.value)],
@@ -189,22 +190,63 @@ export function ratePaper(h: PaperHead, d: { from: number; to: number; startsOn:
   ]);
 }
 
-/** What their part was worth on the way out, and how it will be paid. */
+/** A loss past a partner's capital: once signed, theirs stops there and the rest is the owners'. */
+export function overLossPaper(h: PaperHead, d: { capital: number; loss: number; consent: string }): Doc {
+  return paper("ADDENDUM", "চুক্তির সংযোজনী: মূলধনের বেশি লস", h, [
+    p(`চুক্তি ${h.contractNumber}-এ ${bnDay(h.day)} পর্যন্ত ${h.investor}-এর ভাগের লস তাঁর মূলধনের চেয়ে বেশি হয়েছে।`),
+    { t: "table", right: [1], total: true, rows: [
+      ["তাঁর ভাগের লস", tk(d.loss)], ["এর মধ্যে তাঁর মূলধন থেকে যাবে", tk(-d.capital, true)], ["বাকিটা ব্যবসার মালিকরা বহন করবেন", tk(Math.round((d.loss - d.capital) * 100) / 100)],
+    ] },
+    p("এই চুক্তিতে তাঁর লস তাঁর মূলধনেই থামবে। পুরোনো অর্ডারের ফলে অঙ্ক বদলালেও একই নিয়ম চলবে। তাঁকে বাড়তি কোনো টাকা দিতে হবে না।"),
+    p(`সবার সম্মতি: ${d.consent}`),
+    p("চুক্তির বাকি সব ধারা আগের মতোই থাকবে। এই সংযোজনী মূল চুক্তির অংশ, দুই পক্ষের সইয়ের পর কার্যকর।"),
+    { t: "table", rows: [["সইয়ের তারিখ", ""], ["স্থান", ""]] },
+    both(h),
+    { t: "sign", people: [{ role: "সাক্ষী ১", name: "" }, { role: "সাক্ষী ২", name: "" }] },
+  ]);
+}
+
+/** Somebody's part bought at the day's price, which wasn't the figure signed for. */
+export function boughtPartPaper(h: PaperHead, d: { signed: number; capital: number; from: string; consent: string }): Doc {
+  return paper("ADDENDUM", "চুক্তির সংযোজনী: চূড়ান্ত মূলধন", h, [
+    p(`${bnDay(h.day)} তারিখের মূল্যায়নে চুক্তি ${d.from}-এর অংশের দাম হয়েছে ${tk(d.capital)}। ${h.investor} এই দামে অংশটি কিনেছেন।`),
+    { t: "table", head: ["শর্ত", "সইয়ের সময়", "চূড়ান্ত"], right: [1, 2], rows: [["মূলধন", tk(d.signed), tk(d.capital)]] },
+    p(`কথায়: ${amountInWords(d.capital)}`),
+    p(`ক্রেতার সম্মতি: ${d.consent}`),
+    p("এই চুক্তিতে আর কোনো টাকা দেওয়ার কথা বাকি নেই। বাকি সব ধারা আগের মতোই থাকবে। এই সংযোজনী মূল চুক্তির অংশ।"),
+    both(h),
+  ]);
+}
+
+/**
+ * What their part was worth on the way out, and how it will be paid.
+ *
+ * Two sums, each with its own total: how the worth came about, and what of it
+ * is being taken now.
+ */
 export function exitPaper(h: PaperHead, d: {
-  value: number; profitPart: number; capitalPart: number; put: number; result: number; route: keyof typeof ROUTE_LABEL; payWithin: number; partial: boolean; batch?: boolean;
+  value: number; profitPart: number; capitalPart: number; put: number; /** Everything already had, profit and capital. */ received: number; /** All of their part that day. */ worth: number; result: number; route: keyof typeof ROUTE_LABEL; payWithin: number; partial: boolean; batch?: boolean;
 }): Doc {
+  const whole = d.worth;
+  // More was advanced than there turned out to be: what they have had is theirs.
+  const waived = round2(whole - (d.put + d.result - d.received));
   return paper("EXIT", d.partial ? "আংশিক টাকা তোলার হিসাব" : d.batch ? "চালান শেষের হিসাব" : "বের হওয়ার মূল্যায়ন", h, [
     p(`চুক্তি ${h.contractNumber} · মূল্যায়নের দিন ${bnDay(h.day)}`),
     { t: "table", right: [1], total: true, rows: [
       ["মোট দেওয়া মূলধন", tk(d.put)],
       ["এই দিন পর্যন্ত লাভ-লসের মোট ফল", tk(d.result, true)],
+      ...(d.received ? [["আগে নেওয়া লাভ, অগ্রিম ও মূলধন", tk(-d.received, true)]] : []),
+      ...(waived ? [["আগে বেশি দেওয়া হয়েছে, ফেরত চাওয়া হবে না", tk(waived, true)]] : []),
+      ["এই দিনে তাঁর পুরো অংশের মূল্য", tk(whole)],
+    ] },
+    { t: "table", right: [1], total: true, rows: [
       ["না-তোলা লাভ থেকে", tk(d.profitPart)],
       ["মূলধন থেকে (লস বাদে)", tk(d.capitalPart)],
       [d.partial ? "এবার তোলা" : "মোট পাওনা", tk(d.value)],
     ] },
     p(`কথায়: ${amountInWords(d.value)}`),
     p(d.partial
-      ? "বাকি অংশ আগের মতোই লাভ-লসে থাকবে, নতুন অনুপাতে।"
+      ? `বাকি ${tk(round2(whole - d.value))} আগের মতোই লাভ-লসে থাকবে, নতুন অনুপাতে।`
       : `শোধের পথ: ${ROUTE_LABEL[d.route]}। সময়: ${bn(d.payWithin)} দিনের মধ্যে। ${d.batch ? "চালানের সব অর্ডার শেষ হওয়ার পর এই হিসাব, তাই পরে আর সমন্বয় হবে না।" : "তাঁর সময়ের পুরোনো অর্ডারের জন্য একবার শেষ সমন্বয় হবে, এরপর আর নয়।"}`),
     both(h),
   ]);
@@ -218,7 +260,7 @@ export function releasePaper(h: PaperHead, d: { value: number; adjustment: numbe
     { t: "table", right: [1], total: true, rows: [
       ["বের হওয়ার দিনের মূল্য", tk(d.value)],
       ["পুরোনো অর্ডারের শেষ সমন্বয়", tk(d.adjustment, true)],
-      ["এই মূল্য থেকে দেওয়া হয়েছে", tk(d.paid)],
+      ["এই মূল্য থেকে দেওয়া হয়েছে", tk(-d.paid, true)],
       ["সইয়ের আগে দিতে হবে", tk(left)],
     ] },
     { t: "table", right: [1], rows: [["পুরো মেয়াদে মূলধন হিসেবে দিয়েছেন", tk(d.put)], ["বাকি অঙ্কসহ মোট ফেরত ও লাভ পেয়েছেন", tk(d.received + left)]] },
