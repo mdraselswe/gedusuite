@@ -8,7 +8,7 @@ import { assertWithinPlan } from "@/lib/billing";
 import { requireUser } from "@/lib/session";
 import { requireAccess } from "@/lib/authz";
 import { can } from "@/lib/rbac";
-import type { Role } from "@prisma/client";
+import type { Prisma, Role } from "@prisma/client";
 import { failed, type ActionFailure } from "@/lib/form";
 import { recordActivity } from "@/lib/activity";
 
@@ -100,6 +100,14 @@ export async function inviteMember(formData: FormData): Promise<InviteResult> {
 
 export type Result = { ok: true } | ActionFailure;
 
+/**
+ * Take this workspace off a person's own Google backup. The Google link itself
+ * is theirs and stays, and one that backs up another workspace is not touched.
+ */
+async function stopPersonalBackup(tx: Prisma.TransactionClient, userId: string, workspaceId: string) {
+  await tx.userGoogleConnection.updateMany({ where: { userId, workspaceId }, data: { workspaceId: null } });
+}
+
 /** OWNER-only: change a member's role. Blocked if it would leave the workspace with no Owner. */
 export async function updateMemberRole(
   slug: string,
@@ -123,7 +131,12 @@ export async function updateMemberRole(
     if (ownerCount <= 1) return { ok: false, error: "Workspace must have at least one Owner" };
   }
 
-  await prisma.membership.update({ where: { id: membershipId }, data: { role } });
+  await prisma.$transaction(async (tx) => {
+    await tx.membership.update({ where: { id: membershipId }, data: { role } });
+    if (!can(role, "backup", "view", target.permissions)) {
+      await stopPersonalBackup(tx, target.userId, workspaceId);
+    }
+  });
 
   // Who can see the treasury and who can hand out profit is decided here, so
   // a role change is the one edit an audit trail exists for above all others.
@@ -159,7 +172,10 @@ export async function removeMember(slug: string, membershipId: string): Promise<
     if (ownerCount <= 1) return { ok: false, error: "Workspace must have at least one Owner" };
   }
 
-  await prisma.membership.delete({ where: { id: membershipId } });
+  await prisma.$transaction(async (tx) => {
+    await tx.membership.delete({ where: { id: membershipId } });
+    await stopPersonalBackup(tx, target.userId, workspaceId);
+  });
 
   // Recorded before the row is gone, and the actor's name is snapshotted, so
   // removing somebody never removes the account of it.
