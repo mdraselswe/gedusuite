@@ -6,7 +6,7 @@ import { contractDocument, type ContractPaper } from "./contract-document";
 import { rateOf, type TermSettings } from "./contract-rules";
 import { withoutPersonal, type Business, type Doc } from "./document";
 import { sumPaisa, toPaisa } from "./paisa";
-import { grossValuation, poolSettingsOf } from "./pool-data";
+import { grossValuation, poolSettingsOf, ownersThere } from "./pool-data";
 import { valuationLines } from "./pool-valuation";
 import type { PoolNowData } from "./pool-write";
 import { assertOwnKey } from "./secrets";
@@ -63,7 +63,7 @@ export async function contractPaper(
     ? sumPaisa(view.parts.filter((p) => p.contractId !== c.replacesId && p.contractId !== c.id).map((p) => view.standing.contracts.get(p.contractId)!.capital))
     : BigInt(0);
   const inPool = view ? sumPaisa(view.parts.map((p) => view.standing.contracts.get(p.contractId)!.capital)) : BigInt(0);
-  const owners = view ? view.standing.owners.capital : total;
+  const owners = view ? ownersThere(view) : total;
   // The lines have to come to the figure under them: whatever the ledger and
   // the shelf disagree by, and the part being taken over, are lines too.
   const gaps = view ? [

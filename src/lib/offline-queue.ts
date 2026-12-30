@@ -73,12 +73,15 @@ async function removeItem(id: string): Promise<void> {
   await tx("readwrite", (s) => s.delete(id));
 }
 
+/** `earmark` comes with a question: the figure a yes would be for. */
+type Answer = { ok: boolean; error?: string; confirm?: true; earmark?: number };
+
 async function dispatch(m: {
   id: string;
   actionType: string;
   slug: string;
   payload: Record<string, unknown>;
-}): Promise<{ ok: boolean; error?: string; confirm?: true }> {
+}): Promise<Answer> {
   const res = await fetch("/api/mutations", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -124,7 +127,7 @@ export async function submitOrQueue(
 export type RejectedMutation = { actionType: string; error: string };
 
 /** One the server would do, but only after somebody has said yes to what it asks. */
-export type AskingMutation = { item: QueuedMutation; question: string };
+export type AskingMutation = { item: QueuedMutation; question: string; earmark?: number };
 
 export type FlushResult = {
   flushed: number;
@@ -139,6 +142,8 @@ export type FlushResult = {
   rejected: RejectedMutation[];
 };
 
+const asks = (item: QueuedMutation, r: Answer): AskingMutation => ({ item, question: r.error ?? "", earmark: r.earmark });
+
 /** Replay queued mutations. Stops on the first network failure (still offline). */
 export async function flushQueue(): Promise<FlushResult> {
   const items = await listQueue();
@@ -149,7 +154,7 @@ export async function flushQueue(): Promise<FlushResult> {
     try {
       const r = await dispatch(item);
       if (r.confirm) {
-        asking.push({ item, question: r.error ?? "" });
+        asking.push(asks(item, r));
         continue;
       }
       // Remove on success OR on a definitive server rejection (won't succeed on retry).
@@ -163,9 +168,13 @@ export async function flushQueue(): Promise<FlushResult> {
   return { flushed, rejected, asking };
 }
 
-/** Send one again with the yes it was waiting for. Offline again, it stays queued and is asked about later. */
-export async function confirmQueued(item: QueuedMutation): Promise<{ ok: boolean; error?: string }> {
-  const r = await dispatch({ ...item, payload: { ...item.payload, confirmEarmark: "true" } });
+/**
+ * Send one again with the yes it was waiting for. Offline again, or answered
+ * with another question, it stays queued: only a yes or a no takes it out.
+ */
+export async function confirmQueued({ item, earmark }: AskingMutation): Promise<Answer & { asking?: AskingMutation }> {
+  const r = await dispatch({ ...item, payload: { ...item.payload, confirmEarmark: String(earmark) } });
+  if (r.confirm) return { ...r, asking: asks(item, r) };
   if (r.ok || r.error) await removeItem(item.id);
   return r;
 }

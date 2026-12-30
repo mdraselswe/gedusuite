@@ -19,6 +19,7 @@ import { dhakaDateField } from "@/lib/date-field";
 import { round2 } from "@/lib/money";
 import { sharesRule } from "@/lib/investors/share-write";
 import { askBeforeSpending, assertHeldSafe, assertSpendable, capitalEventTxn, partnerMoneyRefusal } from "@/lib/investors/pool-guards";
+import { MustAsk } from "@/lib/investors/gate";
 
 export type ActionResult = { ok: true } | ActionFailure | { ok: false; error: string; field?: string; confirm: true };
 
@@ -262,8 +263,8 @@ export async function createPartnerTxn(
 
   const refusal = await partnerMoneyRefusal(workspaceId, { ...d, fromTreasury });
   if (refusal) return refusal;
-  const ask = fromTreasury ? await askBeforeSpending(workspaceId, formData, d.amount) : null;
-  if (ask) return ask;
+  const look = fromTreasury ? await askBeforeSpending(workspaceId, formData, d.amount) : undefined;
+  if (look?.ask) return look.ask;
 
   // Both directions write a matching treasury entry now: a deposit puts money
   // in, a treasury-funded withdrawal takes it out.
@@ -279,7 +280,7 @@ export async function createPartnerTxn(
     txnId = await runSerializable(async (tx) => {
       // Only the OUT direction can overdraw, and the check belongs inside the
       // transaction that writes it.
-      if (fromTreasury) await assertSpendable(tx, workspaceId, d.amount);
+      if (fromTreasury) await assertSpendable(tx, workspaceId, d.amount, 0, look);
       const created = await tx.partnerTxn.create({
         data: {
           workspaceId,
@@ -308,6 +309,7 @@ export async function createPartnerTxn(
       return created.id;
     });
   } catch (e) {
+    if (e instanceof MustAsk) return e.ask;
     if (e instanceof InsufficientTreasury || e instanceof ConcurrentWrite) {
       return { ok: false, error: e.message };
     }

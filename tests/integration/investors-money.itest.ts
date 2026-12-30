@@ -89,7 +89,7 @@ describe("investors and their money", () => {
   it("takes no money before the signatures, and no change to the terms after", async () => {
     expect(await act.receiveMoney(S, contract, money(1000))).toMatchObject({ ok: false });
     expect(await act.signContract(S, contract, signing())).toMatchObject({ ok: false });
-    expect(await act.makeReady(S, contract, fd({ address: "ঢাকা", phone: "01711111111", signer: "মালিক", signerRole: "স্বত্বাধিকারী", plannedDay: dhakaToday(), understood: "1" }))).toMatchObject({ ok: true });
+    expect(await act.makeReady(S, contract, fd({ address: "ঢাকা", phone: "01711111111", signer: "মালিক", signerRole: "স্বত্বাধিকারী", plannedDay: dhakaToday(), understood: "1", stockCounted: "1", treasuryCounted: await treasuryBalance(ws) }))).toMatchObject({ ok: true });
     expect(await act.receiveMoney(S, contract, money(1000))).toMatchObject({ ok: false });
     expect(await act.signContract(S, contract, signing())).toMatchObject({ ok: true });
     expect(await act.saveContract(S, contract, fd({ ...terms, ratePercent: 60, investorId: investor }))).toMatchObject({ ok: false });

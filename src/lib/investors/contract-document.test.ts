@@ -35,6 +35,12 @@ describe("the contract", () => {
     expect(signedShare(p)).toBe(7313);
   });
 
+  it("in instalments still lets the business pay in cash at once, and says so", () => {
+    const text = (exitRoute: "CASH_OR_SELL" | "FIXED_INSTALMENTS") => words(contractDocument(paper({ terms: { ...DEFAULT_TERMS, exitRoute } })));
+    expect(text("FIXED_INSTALMENTS")).toContain("একবারে নগদে");
+    expect(text("CASH_OR_SELL")).not.toContain("একবারে নগদে");
+  });
+
   it("says in the example what the engine would pay", () => {
     const p = paper();
     const text = words(contractDocument(p));

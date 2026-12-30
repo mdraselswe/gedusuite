@@ -10,6 +10,7 @@ import { failed, type ActionFailure } from "@/lib/form";
 import { recordActivity } from "@/lib/activity";
 import { dhakaDateField } from "@/lib/date-field";
 import { askBeforeSpending, assertSpendable, entryKind, type NeedsConfirm, tagTreasuryEntry } from "@/lib/investors/pool-guards";
+import { MustAsk } from "@/lib/investors/gate";
 
 export type ActionResult = { ok: true } | ActionFailure | NeedsConfirm;
 
@@ -56,8 +57,8 @@ export async function createTreasuryEntry(
 
   const pool = await entryKind(workspaceId, formData, d.type, d.amount);
   if ("error" in pool) return pool;
-  const ask = d.type === "OUT" ? await askBeforeSpending(workspaceId, formData, d.amount) : null;
-  if (ask) return ask;
+  const look = d.type === "OUT" ? await askBeforeSpending(workspaceId, formData, d.amount) : undefined;
+  if (look?.ask) return look.ask;
 
   // A hand-entered OUT spends the treasury exactly as a purchase does, and was
   // the one path that never checked whether there was anything to spend. Every
@@ -67,7 +68,7 @@ export async function createTreasuryEntry(
   let entryId: string;
   try {
     entryId = await runSerializable(async (tx) => {
-      if (d.type === "OUT") await assertSpendable(tx, workspaceId, d.amount);
+      if (d.type === "OUT") await assertSpendable(tx, workspaceId, d.amount, 0, look);
       const created = await tx.treasuryEntry.create({
         data: {
           workspaceId,
@@ -84,6 +85,7 @@ export async function createTreasuryEntry(
       return created.id;
     });
   } catch (e) {
+    if (e instanceof MustAsk) return e.ask;
     if (e instanceof InsufficientTreasury || e instanceof ConcurrentWrite) {
       return { ok: false, error: e.message };
     }

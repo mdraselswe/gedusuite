@@ -16,7 +16,7 @@ import { batchAt, partOf, type Batches } from "@/lib/investors/batch-data";
 import { COST_ENTITIES, batchCycle, batchProblems, costSources, freeToBuy, untouched } from "@/lib/investors/batch-cycle";
 import { addDays, rateOf } from "@/lib/investors/contract-rules";
 import { businessOf, nextPaperNumber, storePaper } from "@/lib/investors/documents";
-import { USED_KEY, heldIn, investorGate, refused, type InvestorResult } from "@/lib/investors/gate";
+import { USED_KEY, heldIn, investorGate, refused, sameAmount, type InvestorResult } from "@/lib/investors/gate";
 import { ZERO, fromPaisa, minPaisa, sumPaisa, toPaisa } from "@/lib/investors/paisa";
 import { exitPaper, receiptPaper } from "@/lib/investors/papers";
 import { PoolRefused } from "@/lib/investors/pool-change";
@@ -114,7 +114,12 @@ export async function buyForBatch(slug: string, contractId: string, form: FormDa
   const d = parsed.data;
   try {
     const again = await prisma.investmentLot.findUnique({ where: { requestKey: d.requestKey } });
-    if (again) return again.contractId === contractId ? done(slug) : { ok: false, error: USED_KEY };
+    if (again) {
+      const p = await prisma.purchase.findUniqueOrThrow({ where: { id: again.purchaseId }, select: { productVariantId: true, unitCost: true, quantity: true } });
+      if (again.contractId !== contractId || p.productVariantId !== d.productVariantId) return { ok: false, error: USED_KEY };
+      sameAmount(round2(Number(p.unitCost) * p.quantity), round2(d.unitCost * d.quantity));
+      return done(slug);
+    }
     const c = await batchContract(workspaceId, contractId, "ACTIVE");
     const variant = await prisma.productVariant.findFirst({
       where: { id: d.productVariantId, product: { workspaceId } }, select: { id: true, attributes: true, product: { select: { name: true } } },
@@ -204,7 +209,11 @@ export async function addBatchCost(slug: string, contractId: string, form: FormD
   if (!COST_ENTITIES.includes(entity as "BOOST") || !entityId) return { ok: false, error: "খরচটি পাওয়া যায়নি", field: "source" };
   try {
     const again = await prisma.investmentCostLink.findUnique({ where: { requestKey: d.requestKey } });
-    if (again) return again.contractId === contractId && again.kind === "COST" ? done(slug) : { ok: false, error: USED_KEY };
+    if (again) {
+      if (again.contractId !== contractId || again.kind !== "COST") return { ok: false, error: USED_KEY };
+      sameAmount(again.amount, d.amount);
+      return done(slug);
+    }
     const c = await batchContract(workspaceId, contractId, "ACTIVE");
     const now = await readPoolNow(workspaceId);
     const source = (await costSources(workspaceId, c.startDay)).find((s) => s.entity === entity && s.id === entityId);
@@ -233,7 +242,11 @@ export async function coverNegligence(slug: string, contractId: string, form: Fo
   const d = parsed.data;
   try {
     const again = await prisma.investmentCostLink.findUnique({ where: { requestKey: d.requestKey } });
-    if (again) return again.contractId === contractId && again.kind === "NEGLIGENCE" ? done(slug) : { ok: false, error: USED_KEY };
+    if (again) {
+      if (again.contractId !== contractId || again.kind !== "NEGLIGENCE") return { ok: false, error: USED_KEY };
+      sameAmount(again.amount, d.amount);
+      return done(slug);
+    }
     const c = await batchContract(workspaceId, contractId, "ACTIVE");
     const now = await readPoolNow(workspaceId);
     const lines = batchAt(now.books.batches!, contractId).lines;

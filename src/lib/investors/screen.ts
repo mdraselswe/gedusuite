@@ -5,7 +5,7 @@ import { rateOf } from "./contract-rules";
 import type { Rate } from "./entitlement";
 import { shareMoves } from "./owner-shares";
 import { holdingsNow, totalShares } from "./shares";
-import { advanceRoom, exitDue, grossValuation, heldTotal, openQuestions, reconcileNow, valuationFacts } from "./pool-data";
+import { advanceRoom, exitDue, grossValuation, heldTotal, openQuestions, ownersThere, reconcileNow, valuationFacts } from "./pool-data";
 import { shareBps, totalClaimBps, valuationLines } from "./pool-valuation";
 import { batchAt } from "./batch-data";
 import { batchScreen } from "./batch-cycle";
@@ -25,7 +25,7 @@ export function capitalOf(now: PoolNowData): { owners: number; investors: number
   if (!now.view) return { owners: fromPaisa(valuationLines(grossValuation(now.books, now.extra)).total), investors: 0 };
   const s = now.view.standing;
   return {
-    owners: fromPaisa(s.owners.capital),
+    owners: fromPaisa(ownersThere(now.view)),
     investors: fromPaisa(sumPaisa(now.view.parts.map((p) => s.contracts.get(p.contractId)!.capital))),
   };
 }
@@ -98,7 +98,7 @@ export async function poolScreen(now: PoolNowData) {
     total: fromPaisa(total),
     capital,
     ownersUndrawn: view ? fromPaisa(view.standing.owners.undrawn) : 0,
-    claimBps: view ? totalClaimBps(parts, view.standing.owners.capital) : 0,
+    claimBps: view ? totalClaimBps(parts, ownersThere(view)) : 0,
     people,
     /** What it would take if every investor and lender asked for everything today. */
     risk: { need: round2(people.reduce((s, p) => s + p.value, 0) + due + (now.extra.batchInvestors ?? 0) + (now.extra.debts ?? 0)), cash: round2(books.treasury - held) },
@@ -208,6 +208,8 @@ export async function contractState(now: PoolNowData, c: ContractForCycle) {
     estimate: live ? fromPaisa(mine ? mine.accrued : (now.view!.accrued.get(c.id) ?? ZERO)) : 0,
     entitled: at ? fromPaisa(at.total) : 0,
     /** The most an advance can be today. A batch works its own out. */
+    /** Cash ahead of time only if they ask for it: the contract keeps profit back. */
+    keepsProfit: termsOn(c.terms as unknown as { effectiveDay: string | null; payoutMode: string }[], now.books.today).payoutMode !== "PAY_EACH",
     advance: live && !mine && now.view ? fromPaisa(advanceRoom(now.view, c.id)) : null,
     exitRoute: termsOn(c.terms as unknown as { effectiveDay: string | null; exitRoute: string }[], now.books.today).exitRoute,
     /** Their part of the cash there is, among everybody leaving. */

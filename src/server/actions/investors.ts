@@ -33,6 +33,7 @@ import {
 import { addendumPaper } from "@/lib/investors/papers";
 import { assertOwnKey, openSecret } from "@/lib/investors/secrets";
 import { PoolRefused } from "@/lib/investors/pool-change";
+import { checksFrom } from "@/lib/investors/pool-checks";
 import { poolTx, problemsNow, readPoolNow } from "@/lib/investors/pool-write";
 
 const text = (max: number) => z.string().trim().max(max).optional().or(z.literal(""));
@@ -428,7 +429,7 @@ export async function makeReady(slug: string, id: string, form: FormData): Promi
     const missing = missingFields(paper);
     if (missing.length) return { ok: false, error: `এই ঘরগুলো বাকি: ${missing.join(", ")}` };
     // Its figures come from its own goods, not from the state of the whole shop.
-    const problems = paper.kind === "BATCH_MUDARABA" ? [] : await problemsNow(now, null);
+    const problems = paper.kind === "BATCH_MUDARABA" ? [] : await problemsNow(now, checksFrom(form));
     if (problems.length) return { ok: false, error: problems.map((p) => p.message).join("\n") };
     const broken = validateContract({
       kind: paper.kind, capital: paper.capital, totalCapital: paper.capital + paper.owners + paper.others,
@@ -585,7 +586,7 @@ export async function receiveMoney(slug: string, contractId: string, form: FormD
   const d = parsed.data;
   try {
     const done = await runSerializable(async (tx) => {
-      const again = await alreadyWritten(tx, d.requestKey, { workspaceId, contractId, type: "HELD_IN" });
+      const again = await alreadyWritten(tx, d.requestKey, { workspaceId, contractId, type: "HELD_IN", amount: d.amount });
       if (again) return { id: again.id, c: null };
       const c = await tx.investmentContract.findFirst({
         where: { id: contractId, workspaceId }, include: { investor: { select: { name: true } } },
@@ -641,7 +642,7 @@ export async function returnHeldMoney(slug: string, contractId: string, form: Fo
   const d = parsed.data;
   try {
     const done = await runSerializable(async (tx) => {
-      const again = await alreadyWritten(tx, d.requestKey, { workspaceId, contractId, type: "HELD_RETURNED" });
+      const again = await alreadyWritten(tx, d.requestKey, { workspaceId, contractId, type: "HELD_RETURNED", amount: d.amount });
       if (again) return { id: again.id, c: null };
       const c = await tx.investmentContract.findFirst({
         where: { id: contractId, workspaceId }, include: { investor: { select: { name: true } } },

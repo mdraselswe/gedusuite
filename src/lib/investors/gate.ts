@@ -43,21 +43,45 @@ export async function kindRefusal(db: Prisma.TransactionClient | typeof prisma, 
 }
 
 /**
+ * A form sent again after its answer was lost may have been changed on the way.
+ * What was written stands, and the other amount was never written: say so.
+ */
+export function sameAmount(written: { toString(): string }, asked: number) {
+  const was = round2(Number(written.toString()));
+  if (was !== round2(asked)) {
+    throw new PoolRefused(`এই ফর্ম থেকে আগেই ${was.toFixed(2)} টাকা লেখা হয়ে গেছে, ${round2(asked).toFixed(2)} লেখা হয়নি। পাতাটা আবার খুলে আগের লেনদেনটা দেখে নিন।`);
+  }
+}
+
+/**
  * The line this very form has already written, if it has. A key met anywhere
  * else is no proof that this was done, so it is refused and not called done.
  */
 export async function alreadyWritten(
-  db: Prisma.TransactionClient | typeof prisma, requestKey: string, of: { workspaceId: string; contractId: string; type: InvestorTxnType },
+  db: Prisma.TransactionClient | typeof prisma, requestKey: string, of: { workspaceId: string; contractId: string; type: InvestorTxnType; amount: number },
 ): Promise<{ id: string } | null> {
-  const row = await db.investorTxn.findUnique({ where: { requestKey }, select: { id: true, workspaceId: true, contractId: true, type: true } });
+  const row = await db.investorTxn.findUnique({ where: { requestKey }, select: { id: true, workspaceId: true, contractId: true, type: true, amount: true } });
   if (!row) return null;
   if (row.workspaceId !== of.workspaceId || row.contractId !== of.contractId || row.type !== of.type) throw new PoolRefused(USED_KEY);
+  sameAmount(row.amount, of.amount);
   return row;
 }
 export const USED_KEY = "এই ফর্মটা অন্য কাজে ব্যবহার হয়ে গেছে। পাতাটা আবার খুলে চেষ্টা করুন।";
 
+/** `earmark`: what is owed as the question was put. A yes is for that much and no more. */
+export type NeedsConfirm = { ok: false; error: string; confirm: true; earmark: number; field?: undefined };
+
+/** Something came to be owed after the question was put, or after there was none to put. */
+export class MustAsk extends Error {
+  constructor(readonly ask: NeedsConfirm) {
+    super(ask.error);
+    this.name = "MustAsk";
+  }
+}
+
 /** Refusals a person should read, as an answer; anything else keeps throwing. */
 export function refused(e: unknown): ActionFailure {
+  if (e instanceof MustAsk) return e.ask;
   if (e instanceof PoolRefused || e instanceof SharesRefused || e instanceof InsufficientTreasury || e instanceof ConcurrentWrite) {
     return { ok: false, error: e.message };
   }

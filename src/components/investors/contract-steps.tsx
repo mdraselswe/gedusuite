@@ -189,6 +189,7 @@ function LiveSteps({ slug, c, s, sheet }: Props) {
       <Fold title="অগ্রিম দিন">
         <ActionForm action={(f) => payAdvance(slug, c.id, f)} submit="অগ্রিম দিন" confirm="টাকাটা ট্রেজারি থেকে বেরিয়ে যাবে।">
           <MoneyBoxes max={s.advance ?? undefined} />
+          {s.keepsProfit && <LongBox name="consent" label="চুক্তিতে লাভ এখন নগদ দেওয়ার কথা নেই। তিনি কবে, কীভাবে নগদ চাইলেন" required />}
           <p className="text-xs text-muted-foreground">{s.advance === null ? "চলমান অর্ডারসহ আনুমানিক লাভ পর্যন্ত দেওয়া যায়। " : `না-তোলা আর চলমান অর্ডারের আনুমানিক লাভ মিলিয়ে সর্বোচ্চ ${formatMoney(s.advance, { exact: true })}। `}শেষ পর্যন্ত লাভ কম হলে বাড়তিটা পরের লাভ বা মূলধন থেকে কাটা হবে।</p>
         </ActionForm>
       </Fold>

@@ -8,6 +8,7 @@ import { requireAccess } from "@/lib/authz";
 import { refreshInventoryAlerts, variantStockMap } from "@/lib/inventory";
 import { InsufficientTreasury } from "@/lib/finance";
 import { askBeforeSpending, assertSpendable, type NeedsConfirm } from "@/lib/investors/pool-guards";
+import { MustAsk } from "@/lib/investors/gate";
 import { ConcurrentWrite, runSerializable } from "@/lib/tx";
 import { removePartnerCredit, syncPartnerCredit } from "@/lib/partner-credit";
 import {
@@ -121,8 +122,8 @@ export async function createPurchase(
   const creditTo = creditedPartnerId({ paidByPartnerId, paidFromTreasury, onCredit });
 
   const cost = round2(d.unitCost * d.quantity);
-  const ask = paidFromTreasury ? await askBeforeSpending(workspaceId, formData, cost) : null;
-  if (ask) return ask;
+  const look = paidFromTreasury ? await askBeforeSpending(workspaceId, formData, cost) : undefined;
+  if (look?.ask) return look.ask;
   const label = variantFullName(variant.product.name, variant.attributes);
 
   let purchaseId: string;
@@ -131,7 +132,7 @@ export async function createPurchase(
       // Serializable, so the balance can't be read and spent twice by two
       // people saving at the same moment — see runSerializable for why the
       // check being inside the transaction isn't enough on its own.
-      if (paidFromTreasury) await assertSpendable(tx, workspaceId, cost);
+      if (paidFromTreasury) await assertSpendable(tx, workspaceId, cost, 0, look);
     const purchase = await tx.purchase.create({
       data: {
         workspaceId,
@@ -175,6 +176,7 @@ export async function createPurchase(
     return purchase.id;
     });
   } catch (e) {
+    if (e instanceof MustAsk) return e.ask;
     if (e instanceof InsufficientTreasury || e instanceof ConcurrentWrite) {
       return { ok: false, error: e.message };
     }
@@ -263,8 +265,8 @@ export async function updatePurchase(
   const newCost = round2(d.unitCost * d.quantity);
   const wasTreasuryFunded = existing.paidFromTreasury;
   const oldEntryAmount = existing.treasuryEntry ? Number(existing.treasuryEntry.amount) : 0;
-  const ask = paidFromTreasury ? await askBeforeSpending(workspaceId, formData, newCost - (wasTreasuryFunded ? oldEntryAmount : 0)) : null;
-  if (ask) return ask;
+  const look = paidFromTreasury ? await askBeforeSpending(workspaceId, formData, newCost - (wasTreasuryFunded ? oldEntryAmount : 0)) : undefined;
+  if (look?.ask) return look.ask;
 
   // Becoming treasury-funded, or staying treasury-funded with a changed cost —
   // either way, check the balance can cover it. When it was already
@@ -282,6 +284,7 @@ export async function updatePurchase(
           workspaceId,
           newCost,
           wasTreasuryFunded ? oldEntryAmount : 0,
+          look,
         );
       }
       await tx.purchase.update({
@@ -343,6 +346,7 @@ export async function updatePurchase(
     });
     });
   } catch (e) {
+    if (e instanceof MustAsk) return e.ask;
     if (e instanceof InsufficientTreasury || e instanceof ConcurrentWrite) {
       return { ok: false, error: e.message };
     }

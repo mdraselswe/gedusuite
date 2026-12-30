@@ -18,6 +18,7 @@ import { diffFields, recordActivity } from "@/lib/activity";
 import { dhakaDateField } from "@/lib/date-field";
 import { round2 } from "@/lib/money";
 import { askBeforeSpending, assertSpendable, equipmentRefusal, type NeedsConfirm } from "@/lib/investors/pool-guards";
+import { MustAsk } from "@/lib/investors/gate";
 
 export type ActionResult = { ok: true } | ActionFailure | NeedsConfirm;
 
@@ -152,15 +153,15 @@ export async function createInternalPurchase(
   const cost = round2(d.cost * d.quantity);
   const unspread = await equipmentRefusal(workspaceId, { ...d, total: cost });
   if (unspread) return unspread;
-  const ask = paidFromTreasury ? await askBeforeSpending(workspaceId, formData, cost) : null;
-  if (ask) return ask;
+  const look = paidFromTreasury ? await askBeforeSpending(workspaceId, formData, cost) : undefined;
+  if (look?.ask) return look.ask;
 
   let itemId: string;
   try {
     itemId = await runSerializable(async (tx) => {
       // Inside the transaction so two people saving at once can't both spend
       // the same balance.
-      if (paidFromTreasury) await assertSpendable(tx, workspaceId, cost);
+      if (paidFromTreasury) await assertSpendable(tx, workspaceId, cost, 0, look);
       const item = await tx.internalPurchase.create({
       data: {
         workspaceId,
@@ -206,6 +207,7 @@ export async function createInternalPurchase(
     return item.id;
     });
   } catch (e) {
+    if (e instanceof MustAsk) return e.ask;
     if (e instanceof InsufficientTreasury || e instanceof ConcurrentWrite) {
       return { ok: false, error: e.message };
     }
@@ -271,8 +273,8 @@ export async function updateInternalPurchase(
   if (unspread) return unspread;
   const wasTreasuryFunded = existing.paidFromTreasury;
   const oldEntryAmount = existing.treasuryEntry ? Number(existing.treasuryEntry.amount) : 0;
-  const ask = paidFromTreasury ? await askBeforeSpending(workspaceId, formData, newCost - (wasTreasuryFunded ? oldEntryAmount : 0)) : null;
-  if (ask) return ask;
+  const look = paidFromTreasury ? await askBeforeSpending(workspaceId, formData, newCost - (wasTreasuryFunded ? oldEntryAmount : 0)) : undefined;
+  if (look?.ask) return look.ask;
 
   try {
     await runSerializable(async (tx) => {
@@ -286,6 +288,7 @@ export async function updateInternalPurchase(
           workspaceId,
           newCost,
           wasTreasuryFunded ? oldEntryAmount : 0,
+          look,
         );
       }
       await tx.internalPurchase.update({
@@ -349,6 +352,7 @@ export async function updateInternalPurchase(
     });
     });
   } catch (e) {
+    if (e instanceof MustAsk) return e.ask;
     if (e instanceof InsufficientTreasury || e instanceof ConcurrentWrite) {
       return { ok: false, error: e.message };
     }

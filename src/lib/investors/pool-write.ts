@@ -14,7 +14,7 @@ import {
   grossValuation,
   heldTotal,
   openPool,
-  openQuestions,
+  openQuestions, ownersThere,
   poolAt,
   poolSettingsOf,
   profitUpTo,
@@ -78,9 +78,9 @@ export async function problemsNow(now: PoolNowData, checks: Checks | null): Prom
     pendingOrders: facts.pendingOrders,
     negativeStock: facts.negativeStock,
     noCost: facts.noCost,
-    stockCountMatches: checks ? checks.stockCounted && wrong.length === 0 : true,
-    treasuryMatches: checks ? checks.treasuryCounted !== null && round2(checks.treasuryCounted) === now.books.treasury : true,
-    ownersCapital: now.view ? now.view.standing.owners.capital : gross,
+    stockCountMatches: !checks || (checks.stockCounted ? wrong.length === 0 : null),
+    treasuryMatches: !checks || (checks.treasuryCounted === null ? null : round2(checks.treasuryCounted) === now.books.treasury),
+    ownersCapital: now.view ? ownersThere(now.view) : gross,
   });
   if (now.view) out.push(...ledgerProblems(now.view, now.extra));
   return out;
@@ -182,7 +182,7 @@ export async function planPeriod(
   );
   const gross = valuationLines(grossValuation(now.books, now.extra)).total;
   const next = view
-    ? nextPeriod({ standing: view.standing, parts: view.parts, ownersCapital: view.eras[view.eras.length - 1].ownersCapital, money: view.money, sleeping }, list)
+    ? nextPeriod({ standing: { ...view.standing, owners: { ...view.standing.owners, capital: ownersThere(view) } }, parts: view.parts, ownersCapital: view.eras[view.eras.length - 1].ownersCapital, money: view.money, sleeping }, list)
     : nextPeriod(
         {
           standing: {

@@ -19,7 +19,7 @@ import { loadPool, reconcileNow } from "@/lib/investors/pool-data";
 import { poolTx, readPoolNow } from "@/lib/investors/pool-write";
 import { buildSnapshot, restoreSnapshot, type Snapshot } from "@/lib/backup";
 import { actAs, fd, resetDatabase } from "./harness";
-import { READY, Shop, key, must, onDay } from "./investors-kit";
+import { READY, Shop, YES, key, must, onDay } from "./investors-kit";
 
 /** What the second outside review found, each as somebody would run into it. */
 let shop: Shop;
@@ -52,7 +52,7 @@ describe("a part that is switched off", () => {
       await switchTo(which, true);
       const { id } = await shop.contract("ক", 50000, { kind, ratePercent: 20 });
       await switchTo(which, false);
-      const ready = () => investors.makeReady(shop.slug, id, fd({ ...READY, plannedDay: today() }));
+      const ready = async () => investors.makeReady(shop.slug, id, await shop.checks({ ...READY, plannedDay: today() }));
       expect(await ready()).toMatchObject({ ok: false, error: expect.stringContaining("চালু") });
       await switchTo(which, true);
       must(await ready());
@@ -205,10 +205,10 @@ describe("investors' money in the till", () => {
     must(await createTreasuryEntry(shop.slug, fd({ type: "OUT", amount: Math.floor(till - undrawn - 500), source: "মাল", date: today(), poolKind: "OWNER_SALARY" })) as never);
     const pay = (over: object = {}) => debts.payDebt(shop.slug, id, fd({ amount: 1000, date: today(), requestKey: key(), ...over }));
     expect(await pay()).toMatchObject({ ok: false, confirm: true });
-    const draw = await createTreasuryEntry(shop.slug, fd({ type: "OUT", amount: 1000, source: "তোলা", date: today(), poolKind: "OWNER_DRAW", confirmEarmark: "true" }));
+    const draw = await createTreasuryEntry(shop.slug, fd({ type: "OUT", amount: 1000, source: "তোলা", date: today(), poolKind: "OWNER_DRAW", confirmEarmark: YES }));
     expect(draw).toMatchObject({ ok: false });
     expect(draw).not.toHaveProperty("confirm");
-    must(await pay({ confirmEarmark: "true" }) as never);
+    must(await pay({ confirmEarmark: YES }) as never);
   });
 });
 
@@ -383,8 +383,8 @@ describe("a purchase written offline", () => {
     const before = await prisma.purchase.count();
     expect(await send()).toMatchObject({ ok: false, confirm: true });
     expect(await send()).toMatchObject({ ok: false, confirm: true });
-    expect(await send({ confirmEarmark: "true" })).toMatchObject({ ok: true });
-    expect(await send({ confirmEarmark: "true" })).toMatchObject({ ok: true });
+    expect(await send({ confirmEarmark: YES })).toMatchObject({ ok: true });
+    expect(await send({ confirmEarmark: YES })).toMatchObject({ ok: true });
     expect(await prisma.purchase.count()).toBe(before + 1);
   });
 });

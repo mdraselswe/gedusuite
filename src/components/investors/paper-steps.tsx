@@ -3,11 +3,15 @@
 import Link from "next/link";
 import { makeReady, signPaper } from "@/server/actions/investors";
 import { ActionForm, Fold, TextBox, TickBox } from "@/components/investors/bits";
+import { CheckBoxes } from "@/components/investors/pool-forms";
 import { bn } from "@/lib/investors/contract-kinds";
 import type { Business, DocumentKind } from "@/lib/investors/document";
+import type { CheckSheet } from "@/lib/investors/screen";
 
-export function ReadyForm({ slug, contractId, business, today, first }: {
+export function ReadyForm({ slug, contractId, business, today, first, sheet }: {
   slug: string; contractId: string; business: Business; today: string; first: boolean;
+  /** Null for goods of their own: nothing in the shop is measured then. */
+  sheet: CheckSheet | null;
 }) {
   return (
     <ActionForm
@@ -21,6 +25,7 @@ export function ReadyForm({ slug, contractId, business, today, first }: {
         <TextBox name="address" label="ব্যবসার ঠিকানা" defaultValue={business.address} required />
         <TextBox name="plannedDay" type="date" min={today} label="টাকা কবে আসার কথা" defaultValue={today} required />
       </div>
+      {sheet && <CheckBoxes sheet={sheet} leaving />}
       {first && (
         <div className="rounded-lg border border-destructive/40 p-3">
           <TickBox name="understood" required label="বুঝেছি: এই নমুনা এখনো আইনজীবী ও আলেমকে দেখানো হয়নি।" />

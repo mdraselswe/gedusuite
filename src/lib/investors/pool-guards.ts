@@ -4,10 +4,10 @@ import { InsufficientTreasury, assertTreasuryCovers, treasuryBalance } from "@/l
 import { round2 } from "@/lib/money";
 import type { ActionFailure } from "@/lib/form";
 import { TAG_KINDS, type TagKind } from "./pool-profit";
-import { investorEarmark } from "./owner-view";
+import { investorEarmark, poolStamp } from "./owner-view";
 import { loadPool, openPool, readBooks } from "./pool-data";
 import { ZERO, fromPaisa, maxPaisa } from "./paisa";
-import { heldIn } from "./gate";
+import { MustAsk, heldIn, type NeedsConfirm } from "./gate";
 
 /**
  * What the rest of the app asks before money moves, once investors are in.
@@ -38,9 +38,10 @@ class HeldMoney extends InsufficientTreasury {
  * assertTreasuryCovers for everything that spends: held money is not in the
  * till at all as far as spending goes, whoever has confirmed what (৩.১১).
  */
-export async function assertSpendable(tx: Prisma.TransactionClient, workspaceId: string, need: number, creditBack = 0): Promise<void> {
+export async function assertSpendable(tx: Prisma.TransactionClient, workspaceId: string, need: number, creditBack = 0, look?: SpendLook): Promise<void> {
   await assertTreasuryCovers(tx, workspaceId, need, creditBack);
   await assertHeldSafe(tx, workspaceId, need, creditBack);
+  await look?.again(tx);
 }
 
 /** Only the second half of that, for what was never asked whether the till covers it. */
@@ -52,23 +53,42 @@ export async function assertHeldSafe(tx: Prisma.TransactionClient, workspaceId: 
   if (free < need) throw new HeldMoney(free, need, held);
 }
 
-export type NeedsConfirm = { ok: false; error: string; confirm: true; field?: undefined };
+export type { NeedsConfirm };
 
-/** The question a form has to answer before spending what investors are owed. */
-export async function askBeforeSpending(workspaceId: string, form: FormData, spending: number): Promise<NeedsConfirm | null> {
-  if (form.get("confirmEarmark") === "true") return null;
-  const error = await earmarkWarning(workspaceId, spending);
-  return error ? { ok: false, confirm: true, error } : null;
+export type SpendLook = {
+  /** The question a form has to answer before spending what investors are owed. */
+  ask: NeedsConfirm | null;
+  /** Looks once more inside the transaction that spends: more may be owed by now. */
+  again: (tx: Prisma.TransactionClient) => Promise<void>;
+};
+
+export async function askBeforeSpending(workspaceId: string, form: FormData, spending: number): Promise<SpendLook> {
+  if (spending <= 0 || !(await on(workspaceId))) return { ask: null, again: async () => {} };
+  // A yes carries the figure it was said to, and covers no more than that.
+  const agreed = Number(form.get("confirmEarmark") || -1);
+  const question = async (): Promise<NeedsConfirm | null> => {
+    const w = await earmarkWarning(workspaceId, spending);
+    return !w || w.total <= agreed ? null : { ok: false, confirm: true, error: w.text, earmark: w.total };
+  };
+  const stamp = await poolStamp(prisma, workspaceId);
+  return {
+    ask: await question(),
+    again: async (tx) => {
+      if ((await poolStamp(tx, workspaceId)) === stamp) return;
+      const ask = await question();
+      if (ask) throw new MustAsk(ask);
+    },
+  };
 }
 
 /** Asked, not refused: the till would go below what investors are owed. */
-export async function earmarkWarning(workspaceId: string, spending: number): Promise<string | null> {
+export async function earmarkWarning(workspaceId: string, spending: number): Promise<{ text: string; total: number } | null> {
   if (spending <= 0 || !(await on(workspaceId))) return null;
   const [mark, till] = await Promise.all([investorEarmark(workspaceId), treasuryBalance(workspaceId)]);
   const after = round2(till - spending);
   // Below what is only held, no answer helps: assertSpendable says so itself.
   if (mark.total <= 0 || after >= mark.total || after < mark.held) return null;
-  return `ট্রেজারির ${mark.total.toFixed(2)} টাকা investor-দের পাওনা বা আমানত। এই ${spending.toFixed(2)} গেলে থাকবে ${after.toFixed(2)}।`;
+  return { text: `ট্রেজারির ${mark.total.toFixed(2)} টাকা investor-দের পাওনা বা আমানত। এই ${spending.toFixed(2)} গেলে থাকবে ${after.toFixed(2)}।`, total: mark.total };
 }
 
 /**
@@ -93,7 +113,7 @@ export async function entryKind(
     }
     // Their profit may be on the shelf. What is in the till for investors is not theirs to take, asked or not.
     const theirs = await earmarkWarning(workspaceId, amount);
-    if (theirs) return { ok: false, field: "amount", error: `${theirs} মালিকের তোলা এই টাকা থেকে হয় না।` };
+    if (theirs) return { ok: false, field: "amount", error: `${theirs.text} মালিকের তোলা এই টাকা থেকে হয় না।` };
   }
   if (kind !== "CORRECTION") return { kind };
   const fixesId = String(form.get("fixesId") ?? "");

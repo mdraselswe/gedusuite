@@ -27,6 +27,9 @@ export const DETAILS = {
 };
 export const READY = { address: "ইসলামপুর, ঢাকা", phone: "01711111111", signer: "মালিক", signerRole: "স্বত্বাধিকারী", understood: "1" };
 
+/** A yes to spending investors' money, however much of it. */
+export const YES = "999999999";
+
 let serial = 0;
 export const key = () => `kit-key-${++serial}-${Math.random().toString(36).slice(2)}`;
 
@@ -88,7 +91,7 @@ export class Shop {
   }
   /** A business cost written straight into the treasury. */
   spend = async (date: string, amount: number, poolKind = "EXPENSE") =>
-    createTreasuryEntry(this.slug, fd({ type: "OUT", amount, source: "খরচ", date, poolKind, confirmEarmark: "true" }));
+    createTreasuryEntry(this.slug, fd({ type: "OUT", amount, source: "খরচ", date, poolKind, confirmEarmark: YES }));
 
   async contract(name: string, capital: number, over: object = {}) {
     if ("kind" in over && over.kind === "MUSHARAKA") must(await investors.setInvestorSwitch(this.slug, "sharesEnabled", true));
@@ -100,7 +103,7 @@ export class Shop {
   }
   async sign(id: string) {
     const today = new Date().toISOString().slice(0, 10);
-    must(await investors.makeReady(this.slug, id, fd({ ...READY, plannedDay: today })));
+    must(await investors.makeReady(this.slug, id, await this.checks({ ...READY, plannedDay: today })));
     must(await investors.signContract(this.slug, id, fd({ signedDay: today, signedPlace: "ঢাকা", witnesses: "ক, খ" })));
   }
   deposit = async (id: string, amount: number) =>

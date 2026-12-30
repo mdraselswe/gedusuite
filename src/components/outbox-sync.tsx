@@ -22,10 +22,13 @@ const LABELS: Record<string, string> = {
  * A question is no refusal: the write stays in the queue until somebody
  * answers. Closing the question loses nothing, it is asked again next time.
  */
-async function answer({ item, question }: AskingMutation): Promise<boolean> {
+async function answer(asked: AskingMutation): Promise<boolean> {
+  const { item, question } = asked;
   const what = `Offline ${LABELS[item.actionType] ?? item.actionType}`;
   if (await confirmDialog({ title: `${what}: investor-দের টাকায় হাত পড়বে`, description: question, confirmText: "তবুও করুন", cancelText: "এখন না", destructive: true })) {
-    const r = await confirmQueued(item);
+    const r = await confirmQueued(asked);
+    // More has come to be owed since the question was put.
+    if (r.asking) return answer(r.asking);
     if (!r.ok) toast.error(`${what} was not saved: ${r.error}`, { duration: 15000 });
     return r.ok;
   }

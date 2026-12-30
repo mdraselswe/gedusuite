@@ -450,11 +450,13 @@ export type PoolView = {
   parts: EraPart[];
   /** Investors' claims with every order counted, finished or not. */
   accrued: Map<string, bigint>;
+  /** The same without orders nobody has confirmed. */
+  expected: Map<string, bigint>;
   before: PoolProfit;
 };
 
 const NO_PROFIT: PoolProfit = {
-  profit: ZERO, accrued: ZERO, ownersOnly: ZERO, lines: [], orders: [], runningOrders: 0, needsDate: [], courierLate: [],
+  profit: ZERO, accrued: ZERO, expected: ZERO, ownersOnly: ZERO, lines: [], orders: [], runningOrders: 0, needsDate: [], courierLate: [],
 };
 
 /** The pool as it stood at the end of a day. */
@@ -521,30 +523,30 @@ export async function poolAt(b: Books, pool: LoadedPool, asOf: string): Promise<
     const upTo = (day: string) => batchShare(b.batches, day, asOf, { accrued: true }) - batchShare(b.batches, day, asOf);
     return upTo(to) - upTo(addDays(r.fromDay, -1));
   });
-  const accrued = poolEntitlements(
-    eras.map((e, i) => ({ ...e, profit: profits[i].accrued - coming[i] })),
-    money,
-  );
+  const claims = (count: "accrued" | "expected") =>
+    new Map([...poolEntitlements(eras.map((e, i) => ({ ...e, profit: profits[i][count] - coming[i] })), money).contracts].map(([id, c]) => [id, c.total]));
   return {
     pool, asOf, books: b, before,
     periods: rows.map((row, i) => ({ row, profit: profits[i] })),
     eras, money, owners,
     standing: poolStanding(eras, money, owners),
     parts: partsOf(rows[rows.length - 1]),
-    accrued: new Map([...accrued.contracts].map(([id, c]) => [id, c.total])),
+    accrued: claims("accrued"),
+    expected: claims("expected"),
   };
 }
 
 /**
  * The most that may be handed over before a cycle closes: profit not yet drawn,
- * or what it will be if the running orders end well. Never their capital, which
+ * or what it will be if the running orders end well, those nobody has confirmed
+ * aside. Never their capital, which
  * only leaves by the exit rules.
  */
 export function advanceRoom(v: PoolView, contractId: string): bigint {
   const at = v.standing.contracts.get(contractId);
   const m = v.money.find((x) => x.contractId === contractId);
   if (!at || !m) return ZERO;
-  const coming = maxPaisa((v.accrued.get(contractId) ?? at.total) - at.total, ZERO);
+  const coming = maxPaisa((v.expected.get(contractId) ?? at.total) - at.total, ZERO);
   return standing(m, at.entitled + coming).undrawn;
 }
 
@@ -603,6 +605,17 @@ export function reconcileNow(v: PoolView, extra: HoldingsExtra = {}): Reconcilia
       { key: "orderDrift", amount: toPaisa(round2(now.drift - start.drift)) },
     ],
   });
+}
+
+/**
+ * The owners' capital a new ratio is measured by. What a courier paid short or
+ * over, and old orders that don't add up, are in nobody's profit, so the ledger
+ * still has them as the owners' while the till doesn't. Somebody putting money
+ * in buys a share of what is there.
+ */
+export function ownersThere(v: PoolView): bigint {
+  const gaps = reconcileNow(v).causes.filter((c) => c.key === "courierPayouts" || c.key === "orderDrift");
+  return v.standing.owners.capital + sumPaisa(gaps.map((c) => c.amount));
 }
 
 /** What stops the valuation being used, that the database can see for itself. */

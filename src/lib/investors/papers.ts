@@ -135,7 +135,7 @@ export function statementPaper(h: PaperHead, s: StatementFigures): Doc {
 const ordersOf = (e: SettlementSnapshot["periods"][number]) =>
   e.lines.find((l) => l.key === "orders")?.amount ?? 0;
 
-const EXIT_ROUTE = { CASH_OR_SELL: "নগদে, না কুলালে মাল বেচে ধাপে ধাপে", FIXED_INSTALMENTS: "ঠিক করা মূল্যে কিস্তিতে" };
+const EXIT_ROUTE = { CASH_OR_SELL: "নগদে, না কুলালে মাল বেচে ধাপে ধাপে", FIXED_INSTALMENTS: "ঠিক করা মূল্যে কিস্তিতে, বা একবারে নগদে" };
 const termRows = (t: TermSettings): [string, string][] => [
   ["কত দিন পর পর হিসাব", `${bn(t.settlementEveryDays)} দিন`],
   ["লাভ দেওয়া", PAYOUT_MODE_LABEL[t.payoutMode]],

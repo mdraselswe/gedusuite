@@ -33,7 +33,7 @@ describe("contracts and papers", () => {
   it("isn't ready to sign with a box empty, or the first time without the warning read", async () => {
     a = await shop.contract("আব্দুর রহমান", 200000);
     await prisma.investor.update({ where: { id: a.investorId }, data: { nationalIdEnc: null } });
-    const go = (over: object = {}) => investors.makeReady(shop.slug, a.id, fd({ ...READY, plannedDay: "2027-01-01", ...over }));
+    const go = async (over: object = {}) => investors.makeReady(shop.slug, a.id, await shop.checks({ ...READY, plannedDay: "2027-01-01", ...over }));
     expect(await go()).toMatchObject({ ok: false, error: expect.stringContaining("পরিচয়পত্র") });
     must(await investors.saveInvestor(shop.slug, a.investorId, fd({ ...DETAILS, name: "আব্দুর রহমান" })));
     expect(await go({ understood: "" })).toMatchObject({ ok: false, field: "understood" });

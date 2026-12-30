@@ -6,6 +6,7 @@ import { prisma } from "@/lib/prisma";
 import { requireAccess } from "@/lib/authz";
 import { InsufficientTreasury } from "@/lib/finance";
 import { askBeforeSpending, assertSpendable, type NeedsConfirm } from "@/lib/investors/pool-guards";
+import { MustAsk } from "@/lib/investors/gate";
 import { ConcurrentWrite, runSerializable } from "@/lib/tx";
 import { isOrderSource } from "@/lib/order-source";
 import { failed, type ActionFailure } from "@/lib/form";
@@ -454,8 +455,8 @@ export async function addDailySpend(
   if (!funding.ok) return funding;
   const { paidByPartnerId, paidFromTreasury, creditTo } = funding;
 
-  const ask = paidFromTreasury ? await askBeforeSpending(workspaceId, formData, d.amount) : null;
-  if (ask) return ask;
+  const look = paidFromTreasury ? await askBeforeSpending(workspaceId, formData, d.amount) : undefined;
+  if (look?.ask) return look.ask;
 
   // Stored as the moment it was entered for, not flattened to a day. Per-day
   // grouping reads the Dhaka day off the timestamp (lib/dhaka-time), so cutting
@@ -469,7 +470,7 @@ export async function addDailySpend(
   try {
     spendId = await runSerializable(async (tx) => {
       // Inside the transaction: the balance is read and spent as one step.
-      if (paidFromTreasury) await assertSpendable(tx, workspaceId, d.amount);
+      if (paidFromTreasury) await assertSpendable(tx, workspaceId, d.amount, 0, look);
       const spend = await tx.boostDailySpend.create({
       data: {
         workspaceId,
@@ -512,6 +513,7 @@ export async function addDailySpend(
     return spend.id;
     });
   } catch (e) {
+    if (e instanceof MustAsk) return e.ask;
     if (e instanceof InsufficientTreasury || e instanceof ConcurrentWrite) {
       return { ok: false, error: e.message };
     }
@@ -589,8 +591,8 @@ export async function updateDailySpend(
   const label = `Boosting: ${existing.adSet.campaign.name} / ${existing.adSet.name}`;
   const wasTreasuryFunded = existing.paidFromTreasury;
   const oldEntryAmount = existing.treasuryEntry ? Number(existing.treasuryEntry.amount) : 0;
-  const ask = paidFromTreasury ? await askBeforeSpending(workspaceId, formData, d.amount - (wasTreasuryFunded ? oldEntryAmount : 0)) : null;
-  if (ask) return ask;
+  const look = paidFromTreasury ? await askBeforeSpending(workspaceId, formData, d.amount - (wasTreasuryFunded ? oldEntryAmount : 0)) : undefined;
+  if (look?.ask) return look.ask;
   const day = d.date.at;
   const dateHasTime = d.date.hasTime;
 
@@ -604,6 +606,7 @@ export async function updateDailySpend(
           workspaceId,
           d.amount,
           wasTreasuryFunded ? oldEntryAmount : 0,
+          look,
         );
       }
       await tx.boostDailySpend.update({
@@ -654,6 +657,7 @@ export async function updateDailySpend(
       });
     });
   } catch (e) {
+    if (e instanceof MustAsk) return e.ask;
     if (e instanceof InsufficientTreasury || e instanceof ConcurrentWrite) {
       return { ok: false, error: e.message };
     }

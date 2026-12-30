@@ -192,7 +192,7 @@ export async function payProfit(slug: string, settlementId: string, form: FormDa
     // The stamp comes first: an objection written down after it stops the payment.
     const now = await readPoolNow(workspaceId);
     const s = await settlementOf(workspaceId, settlementId);
-    if (s && (await alreadyWritten(prisma, d.requestKey, { workspaceId, contractId: s.contractId, type: "PROFIT_PAID" }))) return { ok: true };
+    if (s && (await alreadyWritten(prisma, d.requestKey, { workspaceId, contractId: s.contractId, type: "PROFIT_PAID", amount: d.amount }))) return { ok: true };
     const batch = s?.contract.kind === "BATCH_MUDARABA" ? now.books.batches : null;
     if (!s || !(batch || now.view)) return { ok: false, error: "হিসাবটি পাওয়া যায়নি" };
     const later = await prisma.investmentSettlement.count({ where: { contractId: s.contractId, cycle: { gt: s.cycle } } });

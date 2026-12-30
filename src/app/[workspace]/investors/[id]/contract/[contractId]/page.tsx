@@ -7,6 +7,7 @@ import { ReadyForm } from "@/components/investors/paper-steps";
 import { businessOf, contractDocument, contractPaper } from "@/lib/investors/documents";
 import { guaranteeWords, missingFields } from "@/lib/investors/contract-document";
 import { investorPage } from "@/lib/investors/page-access";
+import { checkSheet } from "@/lib/investors/screen";
 import { readPoolNow } from "@/lib/investors/pool-write";
 
 /** The draft contract, as it would print today, and the step that locks it. */
@@ -25,6 +26,7 @@ export default async function DraftContractPage({ params }: { params: Promise<{ 
   ]);
   const by = { ...business, signer: business.signer || (signer?.user.name ?? ""), signerRole: business.signerRole || "স্বত্বাধিকারী" };
   const paper = (await contractPaper(now, contractId, { business: by }))!;
+  const sheet = c.kind === "BATCH_MUDARABA" ? null : await checkSheet(now);
   const missing = missingFields(paper).filter((m) => m.startsWith("Investor") || m.startsWith("হিসাব") || m.startsWith("মনোনীত"));
   const promises = guaranteeWords(paper.extraTerms);
   return (
@@ -43,7 +45,7 @@ export default async function DraftContractPage({ params }: { params: Promise<{ 
               বাড়তি শর্তে “{promises.join("”, “")}” লেখা আছে। লাভ বা আসল টাকা ফেরতের নিশ্চয়তা এই চুক্তিতে দেওয়া যায় না, লেখাটা দেখে নিন।
             </p>
           )}
-          <ReadyForm slug={slug} contractId={contractId} business={by} today={now.books.today} first={before === 0} />
+          <ReadyForm slug={slug} contractId={contractId} business={by} today={now.books.today} first={before === 0} sheet={sheet} />
         </CardContent>
       </Card>
       <DocSheets doc={contractDocument(paper)} draft filename={`${c.number}-draft`} />

@@ -52,7 +52,7 @@ describe("musharaka", () => {
 
   it("one who doesn't work takes no more profit than their capital's share", async () => {
     await start(400000);
-    const ready = (id: string) => investors.makeReady(shop.slug, id, fd({ ...READY, plannedDay: "2027-01-01" }));
+    const ready = async (id: string) => investors.makeReady(shop.slug, id, await shop.checks({ ...READY, plannedDay: "2027-01-01" }));
     const over = await shop.contract("ঘুমন্ত", 100000, { kind: "MUSHARAKA", ratePercent: 25 });
     expect(await ready(over.id)).toMatchObject({ ok: false, error: expect.stringContaining("কাজ করবেন না") });
     const even = await shop.join("সমান", 100000, { kind: "MUSHARAKA", ratePercent: 20 });

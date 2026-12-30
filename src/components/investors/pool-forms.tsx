@@ -16,8 +16,11 @@ import type { FixableEntry } from "@/lib/investors/pool-guards";
 import { FixesPick } from "@/components/investors/fixes-pick";
 import { formatMoney, toneForBalance } from "@/lib/money";
 
-/** What a person confirms with their own eyes before any new ratio. */
-/** `leaving`: money going out, where a partner's rate comes down by the contract's own rule. */
+/**
+ * What a person confirms with their own eyes before any new ratio. `leaving`:
+ * no partner's rate is agreed again here. Money going out brings it down by the
+ * contract's own rule, and a contract being signed waits for its money.
+ */
 export function CheckBoxes({ sheet, leaving }: { sheet: CheckSheet; leaving?: boolean }) {
   return (
     <div className="space-y-3 rounded-lg bg-muted/50 p-3">

@@ -16,7 +16,7 @@ import { investorsDuring } from "@/lib/investors/owner-shares";
 import { buildSnapshot, restoreSnapshot, type Snapshot } from "@/lib/backup";
 import { poolStamp } from "@/lib/investors/owner-view";
 import { actAs, fd, resetDatabase } from "./harness";
-import { DETAILS, Shop, key, must, onDay } from "./investors-kit";
+import { DETAILS, Shop, YES, key, must, onDay } from "./investors-kit";
 
 /** What the outside review found, each as somebody would run into it. */
 let shop: Shop;
@@ -69,7 +69,7 @@ describe("money only being held", () => {
     await shop.sign(id);
     await shop.deposit(id, 200000);
   });
-  const over = { confirmEarmark: "true" };
+  const over = { confirmEarmark: YES };
 
   it("nothing spends it, not even after a yes", async () => {
     const quantity = Math.floor(own / 100) + 1;
@@ -104,7 +104,7 @@ describe("spending what investors are owed", () => {
     const quantity = Math.floor((await cash()) / 100);
     const goods = { productVariantId: shop.variant, date: "2027-01-10", unitCost: 100, salePrice: 200, quantity, fundingSource: "TREASURY" };
     expect(await createPurchase(shop.slug, fd(goods))).toMatchObject({ ok: false, confirm: true });
-    must(await createPurchase(shop.slug, fd({ ...goods, confirmEarmark: "true" })));
+    must(await createPurchase(shop.slug, fd({ ...goods, confirmEarmark: YES })));
   });
 });
 
@@ -113,7 +113,7 @@ describe("two leaving, and not enough cash for both", () => {
     const [a, b] = [await shop.join("ক", 200000), await shop.join("খ", 100000)];
     onDay("2027-01-10");
     // The till is left with 90,000 for 3,00,000 owed.
-    await shop.buy(Math.round(((await cash()) - 90000) / 100), "2027-01-10", { confirmEarmark: "true" });
+    await shop.buy(Math.round(((await cash()) - 90000) / 100), "2027-01-10", { confirmEarmark: YES });
     const left = await cash();
     const [ea, eb] = [await exitOf(a.id), await exitOf(b.id)];
     const no = await leave(ea, { route: "CASH" });
@@ -223,7 +223,7 @@ describe("goods bought from the owner's own side", () => {
   it("give back what was overpaid piece by piece, as they are sold", async () => {
     const a = await shop.join("ক", 200000);
     onDay("2027-01-10");
-    await shop.buy(100, "2027-01-10", { unitCost: 120, confirmEarmark: "true" });
+    await shop.buy(100, "2027-01-10", { unitCost: 120, confirmEarmark: YES });
     const p = await prisma.purchase.findFirstOrThrow({ where: { workspaceId: shop.ws, quantity: 100 } });
     const total = async () => (await shop.at(a.id)).total;
     const mark = async (kind: string) => must(await pools.tagEntry(shop.slug, fd({ entity: "PURCHASE", entityId: p.id, kind, marketPrice: 10000 })));
@@ -244,7 +244,7 @@ describe("goods bought from the owner's own side", () => {
 
 describe("a correction", () => {
   const write = (type: string, amount: number, poolKind: string, over: object = {}) =>
-    createTreasuryEntry(shop.slug, fd({ type, amount, source: "হাতে লেখা", date: "2027-01-10", poolKind, confirmEarmark: "true", ...over }));
+    createTreasuryEntry(shop.slug, fd({ type, amount, source: "হাতে লেখা", date: "2027-01-10", poolKind, confirmEarmark: YES, ...over }));
 
   it("undoes one named mistake, the other way round and no more than it was", async () => {
     const a = await shop.join("ক", 200000);

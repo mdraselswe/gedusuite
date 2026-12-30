@@ -194,6 +194,8 @@ export type PoolProfit = {
   profit: bigint;
   /** The same with every order counted, finished or not. */
   accrued: bigint;
+  /** The same less what orders nobody has confirmed yet might make. */
+  expected: bigint;
   /** Costs only the owners bear: a draw in all but name. */
   ownersOnly: bigint;
   lines: { key: string; amount: bigint }[];
@@ -210,6 +212,7 @@ export function poolProfit(input: PoolProfitInput): PoolProfit {
   const courierLate: string[] = [];
   let runningOrders = 0;
   let everyOrder = ZERO;
+  let unconfirmed = ZERO;
   for (const o of input.orders) {
     const v = judgeOrder(o, input.asOf, input.badDebtDays);
     if (v.state === "REALISED" || v.state === "BAD_DEBT") {
@@ -217,7 +220,9 @@ export function poolProfit(input: PoolProfitInput): PoolProfit {
       everyOrder += v.profit;
     } else {
       runningOrders += 1;
-      everyOrder += toPaisa(orderNetProfit(o));
+      const coming = toPaisa(orderNetProfit(o));
+      everyOrder += coming;
+      if (o.status === "PENDING" && coming > ZERO) unconfirmed += coming;
       if (v.state === "NEEDS_DATE") needsDate.push(o.id);
       if (v.courierLate) courierLate.push(o.id);
     }
@@ -258,6 +263,7 @@ export function poolProfit(input: PoolProfitInput): PoolProfit {
   return {
     profit: sumPaisa(orderLines.map((l) => l.amount)) + costs,
     accrued: everyOrder + costs,
+    expected: everyOrder - unconfirmed + costs,
     ownersOnly: sumPaisa(effects.map((e) => e.owners)) + (input.batchNegligence ?? ZERO),
     lines: [...orderLines, ...costLines].filter((l) => l.key === "orders" || l.amount !== ZERO),
     orders: counted,

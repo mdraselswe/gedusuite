@@ -19,8 +19,8 @@ import { MURABAHA_STEPS, debtLeft, installments, repayProblem, stepProblem, stoc
 import { debtDocument, debtReceipt, missingForDebt, type DebtPaper } from "@/lib/investors/debt-paper";
 import { movesOf } from "@/lib/investors/debt-view";
 import { businessOf, storePaper } from "@/lib/investors/documents";
-import { askBeforeSpending } from "@/lib/investors/pool-guards";
-import { assertFreeCash, investorGate, refused, type InvestorResult } from "@/lib/investors/gate";
+import { askBeforeSpending, type SpendLook } from "@/lib/investors/pool-guards";
+import { USED_KEY, assertFreeCash, investorGate, refused, sameAmount, type InvestorResult } from "@/lib/investors/gate";
 import { ZERO, fromPaisa, toPaisa } from "@/lib/investors/paisa";
 import { PoolRefused } from "@/lib/investors/pool-change";
 
@@ -290,11 +290,16 @@ type Paid = { row: Debt; again?: boolean };
 /** One line in a debt's own ledger, its receipt, and the till if cash moved. */
 async function move(
   tx: Prisma.TransactionClient, workspaceId: string, id: string, type: "RECEIVED" | "REPAID" | "WAIVED",
-  d: z.output<typeof PaySchema>,
+  d: z.output<typeof PaySchema>, look?: SpendLook,
 ): Promise<Paid> {
   const debt = await tx.debt.findFirst({ where: { id, workspaceId }, include: { txns: true, investor: { select: { name: true } } } });
   if (!debt) return no("দেনা পাওয়া যায়নি");
-  if (debt.txns.some((t) => t.requestKey === d.requestKey)) return { row: debt, again: true };
+  const again = debt.txns.find((t) => t.requestKey === d.requestKey);
+  if (again) {
+    if (again.type !== type) return no(USED_KEY);
+    if (type !== "RECEIVED") sameAmount(again.amount, d.amount ?? 0);
+    return { row: debt, again: true };
+  }
   const total = toPaisa(debt.amount.toString());
   let amount = total;
   if (type === "RECEIVED") {
@@ -308,7 +313,10 @@ async function move(
     if (problem) return no(problem);
   }
   const taka = fromPaisa(amount);
-  if (type === "REPAID") await assertFreeCash(tx, workspaceId, taka);
+  if (type === "REPAID") {
+    await assertFreeCash(tx, workspaceId, taka);
+    await look?.again(tx);
+  }
   const left = type === "RECEIVED" ? total : debtLeft(total, movesOf(debt.txns)) - amount;
   await tx.debtTxn.create({
     data: {
@@ -348,12 +356,13 @@ async function moneyMove(slug: string, id: string, type: "RECEIVED" | "REPAID" |
   if (!parsed.success) return failed(parsed.error);
   if (dhakaDayKey(parsed.data.date.at) > dhakaToday()) return { ok: false, error: "সামনের তারিখ দেওয়া যায় না", field: "date" };
   if (type === "WAIVED" && !parsed.data.note) return { ok: false, error: "কবে, কীভাবে ছাড় দিলেন লিখুন", field: "note" };
+  let look: SpendLook | undefined;
   try {
     if (type === "REPAID" && !(await prisma.debtTxn.count({ where: { workspaceId: gate.workspaceId, debtId: id, requestKey: parsed.data.requestKey } }))) {
-      const ask = await askBeforeSpending(gate.workspaceId, form, parsed.data.amount ?? 0);
-      if (ask) return ask;
+      look = await askBeforeSpending(gate.workspaceId, form, parsed.data.amount ?? 0);
+      if (look.ask) return look.ask;
     }
-    const { row, again } = await runSerializable((tx) => move(tx, gate.workspaceId, id, type, parsed.data));
+    const { row, again } = await runSerializable((tx) => move(tx, gate.workspaceId, id, type, parsed.data, look));
     if (!again) await log(gate.access, row, "UPDATE", { RECEIVED: "loan received", REPAID: `৳${parsed.data.amount} paid`, WAIVED: `৳${parsed.data.amount} let go by the lender` }[type]);
     return done(slug, id);
   } catch (e) {
