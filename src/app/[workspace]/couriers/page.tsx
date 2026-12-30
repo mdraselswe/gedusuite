@@ -185,7 +185,12 @@ export default async function CouriersPage({
     // parcel is a minus here rather than a plus.
     const cod = codCollectable(
       o.paymentMethod,
-      cancelled ? Number(o.cancelledCollected) : t.invoicedTotal - t.collectionShortfall,
+      cancelled
+        ? Number(o.cancelledCollected)
+        : t.invoicedTotal -
+            t.collectionShortfall -
+            // An advance went to the shop, so the courier was sent for the rest.
+            (o.paymentStatus === "PARTIAL" ? Number(o.amountPaid) : 0),
     );
     // Shared with depositAmount rather than re-derived: a cancellation with no
     // courier charge recorded owes nothing for the trip, and this page saying

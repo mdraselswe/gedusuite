@@ -129,7 +129,7 @@ export function ProductDetailView({
           {
             label: "Collected short (allocated)",
             value: -totals.collectionShortfall,
-            note: "what the customer paid that never reached the business",
+            note: "what the customer paid that never reached the business, less goods that came back",
           },
         ]
       : []),

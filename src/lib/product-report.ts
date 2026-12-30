@@ -218,7 +218,7 @@ export function allocateOrderLines(order: AllocatableOrder): Map<string, Allocat
     const packagingCost = totals.packagingCost * share;
     const giftCost = totals.giftCost * share;
     const codFeeCost = totals.codFeeCost * share;
-    const collectionShortfall = totals.collectionShortfall * share;
+    const collectionShortfall = totals.shortfallLoss * share;
     const deliveryMargin = totals.deliveryMargin * share;
 
     out.set(it.id, {

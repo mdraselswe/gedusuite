@@ -151,6 +151,7 @@ export default async function BoostCampaignPage({
       packagingCost: true,
       giftCost: true,
       codFeeCost: true,
+      collectionShortfall: true,
       cancelledCollected: true,
       items: {
         select: {

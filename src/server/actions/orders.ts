@@ -1191,6 +1191,10 @@ export async function updateOrderStatus(
     courierId: order.courierId ?? undefined,
     courierZoneId: order.courierZoneId ?? undefined,
     weightKg: order.weightKg != null ? Number(order.weightKg) : undefined,
+    // The fee is a percentage of what is left after delivery, so it needs the
+    // charge on this order, not the rate table's: leaving it out put back the
+    // fee on 135 for a parcel the courier had billed 115 for.
+    deliveryCost: costs.deliveryCost ?? (order.deliveryCost == null ? undefined : Number(order.deliveryCost)),
     codAmount: codCollectable(order.paymentMethod, collectable),
   });
 
@@ -1812,6 +1816,15 @@ export async function recordCollectedAmount(
       ok: false,
       error:
         'A cancelled order has no invoice to fall short of. Edit "Collected on a partial delivery" on the order instead.',
+    };
+  }
+
+  // The courier collects nothing on these, so whatever was typed would be read
+  // as the customer's own payment having gone missing.
+  if (order.paymentMethod !== "COURIER_COLLECTION") {
+    return {
+      ok: false,
+      error: "This order was paid in advance, so the courier had nothing to collect on it.",
     };
   }
 
