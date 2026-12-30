@@ -161,14 +161,17 @@ export async function resetPassword(formData: FormData): Promise<ActionResult> {
     return { ok: false, error: "This reset link is invalid or has expired. Request a new one." };
   }
 
+  // Hashed first: it is slow, and a sign-in with the old password while it ran
+  // would have counted as newer than the reset.
+  const passwordHash = await bcrypt.hash(parsed.data.password, 12);
   const now = new Date();
   await prisma.user.update({
     where: { id: userId },
     data: {
-      passwordHash: await bcrypt.hash(parsed.data.password, 12),
+      passwordHash,
       // They just proved they control the inbox.
       emailVerified: now,
-      // Any session cookie issued before this moment stops working.
+      // Anyone who signed in before this moment is signed out.
       sessionsValidAfter: now,
     },
   });
