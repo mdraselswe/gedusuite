@@ -578,7 +578,7 @@ function AdSetCard({
       fundingSource,
       paidByPartnerId: fundingPartnerField(fundingSource, paidByPartnerId),
       ...(Object.fromEntries(fd.entries()) as Record<string, unknown>),
-    });
+    }, adSet.name);
     setAdding(false);
     if (!res.ok) return toast.error(res.error ?? "Failed");
     toast.success(

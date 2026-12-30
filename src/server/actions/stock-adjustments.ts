@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
+import { singleWrite } from "@/lib/save-outcome";
 import { requireAccess } from "@/lib/authz";
 import { refreshInventoryAlerts } from "@/lib/inventory";
 import { failed, type ActionFailure } from "@/lib/form";
@@ -56,17 +57,16 @@ export async function createStockAdjustment(
   const removes = d.type !== "CORRECTION" || d.direction === "REMOVE";
   const delta = removes ? -d.quantity : d.quantity;
 
-  const adjustment = await prisma.stockAdjustment.create({
-    data: {
-      workspaceId,
-      productVariantId: d.productVariantId,
-      type: d.type,
-      delta,
-      reason: d.reason?.trim() || null,
-      date: d.date.at,
-      dateHasTime: d.date.hasTime,
-    },
-  });
+  const data = {
+    workspaceId,
+    productVariantId: d.productVariantId,
+    type: d.type,
+    delta,
+    reason: d.reason?.trim() || null,
+    date: d.date.at,
+    dateHasTime: d.date.hasTime,
+  };
+  const adjustment = await singleWrite(() => prisma.stockAdjustment.create({ data }));
 
   await refreshInventoryAlerts(workspaceId);
 

@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
+import { singleWrite } from "@/lib/save-outcome";
 import { requireAccess } from "@/lib/authz";
 import { normalizePhone } from "@/lib/phone";
 import { dhakaInputToDate } from "@/lib/dhaka-time";
@@ -54,20 +55,19 @@ export async function createCustomer(
     return failed(parsed.error);
   }
   const d = parsed.data;
-  const customer = await prisma.customer.create({
-    data: {
-      workspaceId: gate.access.workspaceId,
-      name: d.name,
-      phone: cleanPhone(d.phone),
-      altPhone: cleanPhone(d.altPhone),
-      address: clean(d.address),
-      notes: clean(d.notes),
-      reengageEnabled: d.reengageEnabled,
-      reengageNote: d.reengageEnabled ? clean(d.reengageNote) : null,
-      reengageLastReachedAt: d.reengageEnabled ? cleanDate(d.reengageLastReachedAt) : null,
-      reengageNextReachAt: d.reengageEnabled ? cleanDate(d.reengageNextReachAt) : null,
-    },
-  });
+  const data = {
+    workspaceId: gate.access.workspaceId,
+    name: d.name,
+    phone: cleanPhone(d.phone),
+    altPhone: cleanPhone(d.altPhone),
+    address: clean(d.address),
+    notes: clean(d.notes),
+    reengageEnabled: d.reengageEnabled,
+    reengageNote: d.reengageEnabled ? clean(d.reengageNote) : null,
+    reengageLastReachedAt: d.reengageEnabled ? cleanDate(d.reengageLastReachedAt) : null,
+    reengageNextReachAt: d.reengageEnabled ? cleanDate(d.reengageNextReachAt) : null,
+  };
+  const customer = await singleWrite(() => prisma.customer.create({ data }));
   await recordActivity(gate.access, {
     action: "CREATE",
     entity: "Customer",

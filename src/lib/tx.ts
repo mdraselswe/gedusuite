@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { noteSave } from "@/lib/save-outcome";
 
 /**
  * Transactions for the two things that are decided by reading a total and then
@@ -48,16 +49,25 @@ export async function runSerializable<T>(
   fn: (tx: Prisma.TransactionClient) => Promise<T>,
   options: { timeout?: number } = {},
 ): Promise<T> {
+  const note = noteSave();
   for (let attempt = 1; ; attempt++) {
     try {
-      return await prisma.$transaction(fn, {
+      const result = await prisma.$transaction(async (tx) => {
+        const value = await fn(tx);
+        // The commit goes out next. Until here a failure rolls everything back.
+        note("unknown");
+        return value;
+      }, {
         isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
         // Generous: a cold Neon compute can take seconds to wake, and a
         // timeout here would read to the user as a failed save.
         timeout: options.timeout ?? 15_000,
       });
+      note("saved");
+      return result;
     } catch (e) {
       if (!isSerializationFailure(e)) throw e;
+      note("nothing"); // Postgres aborted it
       if (attempt >= MAX_ATTEMPTS) throw new ConcurrentWrite();
       // Brief, growing pause so the retry doesn't collide with the same writer.
       await new Promise((r) => setTimeout(r, 25 * attempt));

@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { auth } from "@/lib/session";
+import { trackSave } from "@/lib/save-outcome";
 import { createPurchase } from "@/server/actions/purchases";
 import { createCustomer } from "@/server/actions/customers";
 import { createOrder } from "@/server/actions/orders";
@@ -13,6 +15,10 @@ import { addDailySpend } from "@/server/actions/boosting";
 
 // Dispatcher for the offline write queue. Each handler is an existing server
 // action; RBAC + validation run inside them (the request carries the session).
+//
+// Each one makes a single write, through runSerializable or singleWrite. That is
+// what lets a failure be told apart from a save (see lib/save-outcome), so an
+// action added here has to do the same.
 type Handler = (slug: string, fd: FormData) => Promise<{ ok: boolean; error?: string }>;
 
 const HANDLERS: Record<string, Handler> = {
@@ -48,6 +54,33 @@ function isDuplicate(e: unknown): boolean {
  */
 const keyFor = (workspaceId: string, requestId: string) => `${workspaceId}:${requestId}`;
 
+/**
+ * How long a claimed request may still be running. Longer than any function is
+ * allowed to, so past it the server died and nobody will ever write the answer.
+ */
+const MAX_RUNNING_MS = 10 * 60_000;
+
+/** In `error` while `ok` is null: it is known that nobody knows. */
+const UNKNOWN = "unknown";
+
+/**
+ * Replies that are not an answer. Neither carries `ok` or `error`: the app's
+ * earlier versions drop a queued entry on either, whatever the status, and
+ * those can stay open or cached for a long time.
+ */
+const tryLater = () =>
+  NextResponse.json({ message: "Not saved yet. It will be tried again." }, { status: 503 });
+const uncertain = () =>
+  NextResponse.json(
+    {
+      uncertain: true,
+      message:
+        "The connection was lost while saving, so this may or may not have been saved. " +
+        "It is kept on this device. Check before entering it again.",
+    },
+    { status: 409 },
+  );
+
 export async function POST(req: NextRequest) {
   let body: {
     actionType?: string;
@@ -67,6 +100,12 @@ export async function POST(req: NextRequest) {
   const handler = HANDLERS[actionType];
   if (!handler) {
     return NextResponse.json({ ok: false, error: `Unknown action ${actionType}` }, { status: 400 });
+  }
+
+  // Before the claim: a signed-out browser must not use up the entry.
+  const session = await auth();
+  if (!session?.user?.id) {
+    return NextResponse.json({ message: "Please sign in again" }, { status: 401 });
   }
 
   // Claim the request id before doing any work. The outbox retries anything it
@@ -92,19 +131,17 @@ export async function POST(req: NextRequest) {
     } catch (e) {
       if (!isDuplicate(e)) throw e;
       const seen = await prisma.processedMutation.findUnique({ where: { requestId: key } });
+      if (!seen) return tryLater(); // released a moment ago
       // Already finished: hand back the answer it got the first time, so the
       // outbox clears the item instead of trying forever.
-      if (seen?.ok != null) {
+      if (seen.ok != null) {
         return NextResponse.json({ ok: seen.ok, error: seen.error ?? undefined });
       }
-      // Claimed but not finished — either genuinely in flight, or the server
-      // died mid-handler. Refusing is the safe half of that: a change that did
-      // go through must never be applied twice, and one that didn't can be
-      // entered again by hand. Said plainly rather than swallowed.
-      return NextResponse.json({
-        ok: false,
-        error: "This change was already submitted. Check whether it saved before entering it again.",
-      });
+      // Claimed but not finished: still running, perhaps for another tab, or it
+      // failed where nobody can tell. Never run again either way, because a
+      // change that did go through must not be applied twice.
+      const dead = seen.error === UNKNOWN || Date.now() - seen.createdAt.getTime() > MAX_RUNNING_MS;
+      return dead ? uncertain() : tryLater();
     }
   }
 
@@ -114,15 +151,40 @@ export async function POST(req: NextRequest) {
     fd.set(k, typeof v === "object" ? JSON.stringify(v) : String(v));
   }
 
-  const result = await handler(slug, fd);
+  // Every update of the claim is best effort. Left unfinished, it reads as
+  // uncertain later on, which is the safe way to be wrong.
+  const settle = async (change: () => Promise<unknown>) => {
+    if (!key) return;
+    try {
+      await change();
+    } catch (e) {
+      console.error("[mutations] could not settle a claim", e);
+    }
+  };
+  const finish = (ok: boolean | null, error: string | null) =>
+    settle(() => prisma.processedMutation.update({ where: { requestId: key! }, data: { ok, error } }));
 
-  if (key) {
+  const run = await trackSave(() => handler(slug, fd));
+
+  if ("result" in run) {
     // Recorded so a later replay gets this same answer back rather than
     // re-running the write.
-    await prisma.processedMutation.update({
-      where: { requestId: key },
-      data: { ok: result.ok, error: result.error ?? null },
-    });
+    await finish(run.result.ok, run.result.error ?? null);
+    return NextResponse.json(run.result);
   }
-  return NextResponse.json(result);
+
+  console.error(`[mutations] ${actionType} failed (${run.outcome})`, run.thrown);
+  if (run.outcome === "saved") {
+    // It is in the books. Only the work after it failed, and the next save
+    // redoes that.
+    await finish(true, null);
+    return NextResponse.json({ ok: true });
+  }
+  if (run.outcome === "unknown") {
+    await finish(null, UNKNOWN);
+    return uncertain();
+  }
+  // Nothing was written, so the same entry may simply be sent again.
+  await settle(() => prisma.processedMutation.delete({ where: { requestId: key! } }));
+  return tryLater();
 }

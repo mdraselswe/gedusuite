@@ -317,7 +317,7 @@ export function PurchaseManager({
       if (sale) fd.set("salePrice", String(round2(parseFloat(sale) / upp)));
     }
     const payload = Object.fromEntries(fd.entries()) as Record<string, unknown>;
-    const res = await submitOrQueue("purchase.create", slug, payload);
+    const res = await submitOrQueue("purchase.create", slug, payload, variant.label);
     setLoading(false);
     if (!res.ok) {
       toast.error(res.error ?? "Failed");

@@ -13,7 +13,35 @@ export type QueuedMutation = {
   slug: string;
   payload: Record<string, unknown>;
   createdAt: number;
+  /** What it is, in words: the payload mostly holds ids. */
+  label?: string;
+  /**
+   * Whether it was ever sent. False means the server cannot have it. Missing on
+   * entries queued by earlier versions, which didn't say.
+   */
+  attempted?: boolean;
+  /**
+   * Set when it may or may not have been saved: why, to show. Never sent again
+   * on its own. The person compares it and calls retryEntry or discardEntry.
+   */
+  needsCheck?: string;
 };
+
+/**
+ * The server forgets request ids after 14 days (PROCESSED_MUTATION_DAYS in the
+ * backup cron). An entry it may have seen before then can no longer be sent
+ * safely: it would be taken for a new one.
+ */
+const SAFE_TO_RESEND_MS = 13 * 86_400_000;
+const TOO_OLD =
+  "This was sent long ago and no answer came back, so it may or may not have been saved. " +
+  "Check before entering it again.";
+
+/** Fired on window when what needs checking may have changed. */
+export const OUTBOX_CHANGED = "gedusuite-outbox-changed";
+function announce(): void {
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(OUTBOX_CHANGED));
+}
 
 /**
  * One id per intended change, minted before the first attempt and reused by
@@ -50,6 +78,38 @@ async function tx<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBReq
 }
 
 /**
+ * Change an entry if it is still there, in one step. Another tab may be working
+ * through the same queue, and must not have an entry it finished put back.
+ */
+async function change(
+  id: string,
+  edit: (item: QueuedMutation) => QueuedMutation,
+): Promise<boolean> {
+  const db = await openDb();
+  return new Promise<boolean>((resolve, reject) => {
+    const t = db.transaction(STORE, "readwrite");
+    const store = t.objectStore(STORE);
+    const fail = (r: IDBRequest) => () => reject(r.error);
+    const get = store.get(id);
+    get.onerror = fail(get);
+    get.onsuccess = () => {
+      const item = get.result as QueuedMutation | undefined;
+      if (!item) return resolve(false);
+      const next = edit(item);
+      const put = store.put(next);
+      put.onerror = fail(put);
+      put.onsuccess = () => {
+        if (next.id === id) return resolve(true);
+        const del = store.delete(id);
+        del.onerror = fail(del);
+        del.onsuccess = () => resolve(true);
+      };
+    };
+    t.oncomplete = () => db.close();
+  });
+}
+
+/**
  * `id` doubles as the request id sent to the server — the queue row and the
  * change it stands for are the same thing, so giving them separate identities
  * would only create a way for them to disagree.
@@ -59,8 +119,11 @@ export async function enqueue(
   slug: string,
   payload: Record<string, unknown>,
   id: string = newRequestId(),
+  extra: Pick<QueuedMutation, "label" | "attempted" | "needsCheck"> = {},
 ): Promise<void> {
-  const item: QueuedMutation = { id, actionType, slug, payload, createdAt: Date.now() };
+  const item: QueuedMutation = {
+    id, actionType, slug, payload, createdAt: Date.now(), attempted: false, ...extra,
+  };
   await tx("readwrite", (s) => s.add(item));
 }
 
@@ -69,27 +132,76 @@ export async function listQueue(): Promise<QueuedMutation[]> {
   return (all ?? []).sort((a, b) => a.createdAt - b.createdAt);
 }
 
+/** Entries only the person can settle. */
+export async function listNeedsCheck(): Promise<QueuedMutation[]> {
+  return (await listQueue()).filter((item) => item.needsCheck);
+}
+
+/**
+ * "It isn't there, save it." Goes back in the queue as a new change: the server
+ * will never run the old id again, which is the point of the old id.
+ */
+export async function retryEntry(id: string): Promise<void> {
+  await change(id, (item) => ({
+    ...item, id: newRequestId(), createdAt: Date.now(), attempted: false, needsCheck: undefined,
+  }));
+  announce();
+}
+
+/** "It is there already", or no longer wanted. */
+export async function discardEntry(id: string): Promise<void> {
+  await removeItem(id);
+  announce();
+}
+
 async function removeItem(id: string): Promise<void> {
   await tx("readwrite", (s) => s.delete(id));
 }
+
+/**
+ * What came back. Only `answer` settles an entry. Everything else, however it
+ * is worded, leaves it on the device.
+ */
+type Reply =
+  | { kind: "answer"; body: { ok: boolean; error?: string } }
+  /** It may or may not have been saved, or can't be accepted as it is. */
+  | { kind: "check"; message: string }
+  /** Not saved, nothing in doubt: a server error, a login page, still busy. */
+  | { kind: "later" }
+  | { kind: "offline" };
 
 async function dispatch(m: {
   id: string;
   actionType: string;
   slug: string;
   payload: Record<string, unknown>;
-}): Promise<{ ok: boolean; error?: string }> {
-  const res = await fetch("/api/mutations", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      actionType: m.actionType,
-      slug: m.slug,
-      requestId: m.id,
-      payload: m.payload,
-    }),
-  });
-  return res.json();
+}): Promise<Reply> {
+  let res: Response;
+  try {
+    res = await fetch("/api/mutations", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        actionType: m.actionType,
+        slug: m.slug,
+        requestId: m.id,
+        payload: m.payload,
+      }),
+    });
+  } catch {
+    return { kind: "offline" };
+  }
+  const body = await res.json().catch(() => null);
+  if (res.ok) {
+    const settled = body?.ok === true || (body?.ok === false && typeof body.error === "string");
+    return settled ? { kind: "answer", body } : { kind: "later" };
+  }
+  if (res.status === 409 && body?.uncertain) return { kind: "check", message: String(body.message) };
+  // Refused as malformed, which sending it again won't change.
+  if (res.status === 400 && body) {
+    return { kind: "check", message: String(body.error ?? "The server could not accept this entry.") };
+  }
+  return { kind: "later" };
 }
 
 export type SubmitResult = { ok: boolean; queued?: boolean; error?: string };
@@ -107,16 +219,22 @@ export async function submitOrQueue(
   actionType: string,
   slug: string,
   payload: Record<string, unknown>,
+  label?: string,
 ): Promise<SubmitResult> {
   const id = newRequestId();
+  let attempted = false;
   if (typeof navigator !== "undefined" && navigator.onLine) {
-    try {
-      return await dispatch({ id, actionType, slug, payload });
-    } catch {
-      // Network dropped mid-request — fall through to queue, under the same id.
+    attempted = true;
+    const reply = await dispatch({ id, actionType, slug, payload });
+    if (reply.kind === "answer") return reply.body;
+    if (reply.kind === "check") {
+      await enqueue(actionType, slug, payload, id, { label, attempted, needsCheck: reply.message });
+      announce();
+      return { ok: false, error: reply.message };
     }
+    // No answer — fall through to queue, under the same id.
   }
-  await enqueue(actionType, slug, payload, id);
+  await enqueue(actionType, slug, payload, id, { label, attempted });
   return { ok: true, queued: true };
 }
 
@@ -132,23 +250,36 @@ export type FlushResult = {
    * typed it saw "queued", and then nothing, ever.
    */
   rejected: RejectedMutation[];
+  /** Put aside just now for the person to look at. See `needsCheck`. */
+  needsCheck: number;
 };
 
-/** Replay queued mutations. Stops on the first network failure (still offline). */
+/**
+ * Replay queued mutations. Stops when the network is gone. Anything else wrong
+ * with one entry leaves that one where it is and goes on to the next.
+ */
 export async function flushQueue(): Promise<FlushResult> {
-  const items = await listQueue();
-  let flushed = 0;
-  const rejected: RejectedMutation[] = [];
-  for (const item of items) {
-    try {
-      const r = await dispatch(item);
-      // Remove on success OR on a definitive server rejection (won't succeed on retry).
-      if (r.ok || r.error) await removeItem(item.id);
-      if (r.ok) flushed += 1;
-      else if (r.error) rejected.push({ actionType: item.actionType, error: r.error });
-    } catch {
-      break; // offline again — leave the rest queued
+  const result: FlushResult = { flushed: 0, rejected: [], needsCheck: 0 };
+  const putAside = async (id: string, message: string) => {
+    if (await change(id, (item) => ({ ...item, needsCheck: message }))) result.needsCheck += 1;
+  };
+  for (const item of await listQueue()) {
+    if (item.needsCheck) continue;
+    if (item.attempted !== false && Date.now() - item.createdAt > SAFE_TO_RESEND_MS) {
+      await putAside(item.id, TOO_OLD);
+      continue;
     }
+    // Noted before it is sent: the page can be closed before the reply.
+    if (!(await change(item.id, (i) => ({ ...i, attempted: true })))) continue;
+    const reply = await dispatch(item);
+    if (reply.kind === "offline") break; // offline again — leave the rest queued
+    if (reply.kind === "check") await putAside(item.id, reply.message);
+    if (reply.kind !== "answer") continue;
+    // Saved, or definitively refused (it won't succeed on retry).
+    await removeItem(item.id);
+    if (reply.body.ok) result.flushed += 1;
+    else result.rejected.push({ actionType: item.actionType, error: reply.body.error! });
   }
-  return { flushed, rejected };
+  if (result.needsCheck > 0) announce();
+  return result;
 }
