@@ -8,8 +8,12 @@ export type OrderWithTotals = {
   deliveryCost?: Prisma.Decimal | number | null;
   /** The courier's percentage fee in taka. Absent on orders that predate it. */
   codFeeCost?: Prisma.Decimal | number | null;
-  /** What the customer paid that never arrived. Absent on orders that predate it. */
-  collectionShortfall?: Prisma.Decimal | number | null;
+  /**
+   * What the customer paid that never arrived. Required, though it can be null:
+   * the boosting pages left it out of their query and showed more profit than
+   * every other page, and nothing said so.
+   */
+  collectionShortfall: Prisma.Decimal | number | null;
   packagingCost: Prisma.Decimal | number;
   giftCost: Prisma.Decimal | number;
   discount: Prisma.Decimal | number;
@@ -92,6 +96,12 @@ export type OrderTotals = {
    * them apart can't act on either.
    */
   collectionShortfall: number;
+  /**
+   * The part of `collectionShortfall` that is a loss. The rest is money for
+   * goods that came back: they are already out of revenue, so charging the
+   * shortfall for them as well took the same sale off twice.
+   */
+  shortfallLoss: number;
   netProfit: number; // sale − cost − discount − gift − shortfall, plus/minus delivery margin, less the courier's COD fee
   customerTotal: number; // owed for kept goods incl. delivery
   /**
@@ -167,9 +177,9 @@ export function computeOrderTotals(order: OrderWithTotals): OrderTotals {
   // the figure on the label.
   const invoicedTotal =
     grossRevenue - invoicedItemDiscounts - n(order.discount) + deliveryCharge;
-  // Not scaled by keptFraction, unlike a discount: the money went missing at
-  // the door, on the day, and returning goods afterwards doesn't bring any of
-  // it back.
+  // Not scaled by keptFraction, unlike a discount: this is what the courier's
+  // ledger is short of the invoice by, and a return doesn't change that. What
+  // a return does change is how much of it is a loss — see shortfallLoss.
   //
   // Bounded by the invoice it was measured against, because the invoice can
   // move afterwards and the stored figure doesn't follow. Record 900 collected
@@ -192,11 +202,19 @@ export function computeOrderTotals(order: OrderWithTotals): OrderTotals {
   // internal purchase is the one that has real money behind it, so that is the
   // one that counts; this figure stays on the order as a note about how much
   // packaging a particular parcel used.
-  const netProfit = netRevenue - cogs - giftCost + deliveryMargin - codFeeCost - collectionShortfall;
   // Deliberately untouched by the shortfall: this is what the customer owes,
   // and they paid it. What went missing afterwards is the shop's loss, not a
   // debt to chase them for.
   const customerTotal = netRevenue + deliveryCharge;
+  // A parcel billed 1,040, taken for 200 with the 840 toy handed back, is 840
+  // short and has lost nothing. Money refunded on the return did leave the
+  // shop, so it counts against the goods that came back.
+  const returnedValue = invoicedTotal - customerTotal;
+  const shortfallLoss = Math.min(
+    collectionShortfall,
+    Math.max(0, collectionShortfall + refunds - returnedValue),
+  );
+  const netProfit = netRevenue - cogs - giftCost + deliveryMargin - codFeeCost - shortfallLoss;
 
   return {
     grossRevenue: round2(grossRevenue),
@@ -212,6 +230,7 @@ export function computeOrderTotals(order: OrderWithTotals): OrderTotals {
     deliveryMargin: round2(deliveryMargin),
     codFeeCost: round2(codFeeCost),
     collectionShortfall: round2(collectionShortfall),
+    shortfallLoss: round2(shortfallLoss),
     netProfit: round2(netProfit),
     customerTotal: round2(customerTotal),
     invoicedTotal: round2(invoicedTotal),

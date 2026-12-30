@@ -256,10 +256,10 @@ export default async function OrderBreakdownPage({
             {totals.codFeeCost > 0 && (
               <Row label="Courier's fee on what it collected" value={-totals.codFeeCost} />
             )}
-            {totals.collectionShortfall > 0 && (
+            {totals.shortfallLoss > 0 && (
               <Row
                 label="Collected short (never reached the business)"
-                value={-totals.collectionShortfall}
+                value={-totals.shortfallLoss}
               />
             )}
             <div className="flex justify-between border-t pt-2 text-base font-bold">

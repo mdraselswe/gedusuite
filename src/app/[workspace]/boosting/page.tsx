@@ -90,6 +90,7 @@ export default async function BoostingPage({
           packagingCost: true,
           giftCost: true,
           codFeeCost: true,
+          collectionShortfall: true,
           cancelledCollected: true,
           items: {
             select: {

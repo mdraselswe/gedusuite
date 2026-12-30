@@ -371,6 +371,7 @@ export async function spendingForRange(
         internalPurchaseId: null,
         distributionId: null,
         boostSpendId: null,
+        courierPayoutId: null,
       },
       orderBy: { date: "asc" },
     }),

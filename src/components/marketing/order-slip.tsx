@@ -27,6 +27,7 @@ export function OrderSlip() {
     deliveryCharge: DELIVERY_CHARGE,
     deliveryCost: DELIVERY_COST,
     codFeeCost: COD_FEE,
+    collectionShortfall: 0,
     packagingCost: 12,
     giftCost: 0,
     discount: 0,
