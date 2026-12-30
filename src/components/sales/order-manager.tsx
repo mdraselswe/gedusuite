@@ -712,6 +712,7 @@ export function OrderManager({
 
   // ── Return dialog state ──
   const [returnOpen, setReturnOpen] = useState(false);
+  const [returnSaving, setReturnSaving] = useState(false);
   const [returnOrder, setReturnOrder] = useState<OrderRow | null>(null);
   const [returnItemId, setReturnItemId] = useState("");
   /** The customer has posted it and it isn't here yet — see Return.receivedAt. */
@@ -1601,11 +1602,16 @@ export function OrderManager({
     const fd = new FormData(e.currentTarget);
     fd.set("orderItemId", returnItemId);
     if (returnInTransit) fd.set("goodsInTransit", "1");
-    const res = await createReturn(slug, fd);
-    if (!res.ok) return toast.error(res.error);
-    toast.success("Return recorded");
-    setReturnOpen(false);
-    router.refresh();
+    setReturnSaving(true);
+    try {
+      const res = await createReturn(slug, fd);
+      if (!res.ok) return toast.error(res.error);
+      toast.success("Return recorded");
+      setReturnOpen(false);
+      router.refresh();
+    } finally {
+      setReturnSaving(false);
+    }
   }
 
   function openEdit(o: OrderRow) {
@@ -3569,7 +3575,9 @@ export function OrderManager({
                 </span>
               </label>
               <DialogFooter>
-                <Button type="submit">Record return</Button>
+                <Button type="submit" disabled={returnSaving}>
+                  {returnSaving ? "Saving…" : "Record return"}
+                </Button>
               </DialogFooter>
             </form>
           ) : (
