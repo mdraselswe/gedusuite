@@ -47,12 +47,21 @@ async function answer(asked: AskingMutation): Promise<boolean> {
 let busy = false;
 let again = false;
 
+/**
+ * When to send again what the server had no answer to yet. The page reloads
+ * itself when the connection comes back, so the first try is often cut off and
+ * the next one is told the entry is still being worked on. Then it waits for
+ * the next time a page is opened.
+ */
+const RETRY_AFTER_MS = [3_000, 10_000, 30_000];
+
 // Replays any queued offline mutations on load and whenever connectivity returns.
 export function OutboxSync() {
   const router = useRouter();
 
   const mounted = useRef(true);
   const flushRef = useRef<() => Promise<void>>(undefined);
+  const retry = useRef({ tries: 0, timer: undefined as ReturnType<typeof setTimeout> | undefined });
 
   const flush = useCallback(async () => {
     if (busy) {
@@ -61,8 +70,14 @@ export function OutboxSync() {
     }
     busy = true;
     try {
-      const { flushed, rejected, needsCheck, asking } = await flushQueue();
+      const { flushed, rejected, needsCheck, asking, later } = await flushQueue();
       if (!mounted.current) return;
+      clearTimeout(retry.current.timer);
+      if (later === 0) retry.current.tries = 0;
+      else if (retry.current.tries < RETRY_AFTER_MS.length) {
+        const wait = RETRY_AFTER_MS[retry.current.tries++];
+        retry.current.timer = setTimeout(() => void flushRef.current?.(), wait);
+      }
       if (flushed > 0) {
         toast.success(`${flushed} offline change${flushed > 1 ? "s" : ""} synced`);
       }
@@ -98,8 +113,10 @@ export function OutboxSync() {
     flushRef.current = flush;
     flush();
     window.addEventListener("online", flush);
+    const pending = retry.current;
     return () => {
       mounted.current = false;
+      clearTimeout(pending.timer);
       window.removeEventListener("online", flush);
     };
   }, [flush]);

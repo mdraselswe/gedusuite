@@ -92,6 +92,19 @@ describe("flushing", () => {
     expect(await ids()).toEqual([]);
   });
 
+  it("says how many are to be tried again soon, and not those that wait for something else", async () => {
+    await add("busy");
+    await add("asks");
+    await add("unsure");
+    await add("saved");
+    answer = (id) =>
+      id === "busy" ? json({ message: "Later" }, 503)
+      : id === "asks" ? json({ ok: false, confirm: true, error: "owed", earmark: 1 })
+      : id === "unsure" ? uncertain()
+      : json({ ok: true });
+    expect(await flushQueue()).toMatchObject({ later: 1, flushed: 1, needsCheck: 1 });
+  });
+
   it("stops when the network is gone, keeping everything", async () => {
     await add("a");
     await add("b");

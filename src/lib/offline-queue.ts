@@ -268,6 +268,8 @@ export type FlushResult = {
   rejected: RejectedMutation[];
   /** Put aside just now for the person to look at. See `needsCheck`. */
   needsCheck: number;
+  /** The server was reached but gave no answer yet, so worth sending again soon. */
+  later: number;
 };
 
 /** Keep it for the person to look at. False when another tab finished it meanwhile. */
@@ -279,7 +281,7 @@ const putAside = (id: string, message: string) =>
  * with one entry leaves that one where it is and goes on to the next.
  */
 export async function flushQueue(): Promise<FlushResult> {
-  const result: FlushResult = { flushed: 0, asking: [], rejected: [], needsCheck: 0 };
+  const result: FlushResult = { flushed: 0, asking: [], rejected: [], needsCheck: 0, later: 0 };
   for (const item of await listQueue()) {
     if (item.needsCheck) continue;
     if (item.attempted !== false && Date.now() - item.createdAt > SAFE_TO_RESEND_MS) {
@@ -291,6 +293,7 @@ export async function flushQueue(): Promise<FlushResult> {
     const reply = await dispatch(item);
     if (reply.kind === "offline") break; // offline again — leave the rest queued
     if (reply.kind === "check" && (await putAside(item.id, reply.message))) result.needsCheck += 1;
+    if (reply.kind === "later") result.later += 1;
     if (reply.kind === "question") result.asking.push(asks(item, reply.body));
     if (reply.kind !== "answer") continue;
     // Saved, or definitively refused (it won't succeed on retry).
