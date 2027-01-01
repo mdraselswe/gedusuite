@@ -213,7 +213,7 @@ async function writeRatePapers(tx: Prisma.TransactionClient, w: PeriodWrite) {
   }
 }
 
-/** Write the period. Opens the pool if this is its first. Returns the period's id. */
+/** Write the period. Opens the pool if this is its first. Returns the period's id, and the valuation line by line as far as everybody's capital before it. */
 export async function writePeriod(tx: Prisma.TransactionClient, w: PeriodWrite): Promise<{ poolId: string; periodId: string; lines: { key: string; amount: number }[] }> {
   const { now, next, workspaceId } = { ...w, workspaceId: w.now.workspaceId };
   const today = now.books.today;
@@ -265,7 +265,10 @@ export async function writePeriod(tx: Prisma.TransactionClient, w: PeriodWrite):
     },
   });
   await writeRatePapers(tx, w);
-  return { poolId, periodId: period.id, lines: valuation.lines };
+  // The shelf and the ledger differ by orders on their way; a paper that ends in
+  // everybody's capital has to say so.
+  const gap = now.view ? ownersThere(now.view) + sumPaisa(now.view.parts.map((p) => now.view!.standing.contracts.get(p.contractId)!.capital)) - total : ZERO;
+  return { poolId, periodId: period.id, lines: [...valuation.lines, { key: "booksGap", amount: fromPaisa(gap) }] };
 }
 
 /** The cash a pool write may spend: the till less everything held, owed to investors who left, or in other people's batches. */

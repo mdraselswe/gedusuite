@@ -110,8 +110,11 @@ async function writeReceipt(
   const today = plan.now.books.today;
   const days = { startDay: c.startDay ?? today, endDay: c.endDay ?? addDays(today, c.termDays) };
   const mine = plan.next.shares.find((s) => s.contractId === c.id)!.capital;
+  const total = fromPaisa(plan.next.ownersCapital + sumPaisa(plan.next.shares.map((s) => s.capital)));
+  // Whoever's part this takes over was in the capital before, and isn't after.
+  const replaced = round2(total - d.amount - d.valuation.reduce((n, l) => n + l.amount, 0));
   await storePaper(tx, c.workspaceId, c.id, receiptPaper(await headFor(tx, c, "RECEIPT", "R", today), {
-    ...d, capital: fromPaisa(mine), total: fromPaisa(plan.next.ownersCapital + sumPaisa(plan.next.shares.map((s) => s.capital))),
+    ...d, valuation: d.boughtFrom ? [...d.valuation, { key: "replacedPart", amount: replaced }] : d.valuation, capital: fromPaisa(mine), total,
     signedBps: c.signedShareBps, startsOn: addDays(today, 1), endDay: days.endDay, rate: plan.next.shares.find((s) => s.contractId === c.id)!.rate,
     dates: schedule(days, c.terms).map((x) => x.day).filter((x) => x > today),
   }));

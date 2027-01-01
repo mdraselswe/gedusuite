@@ -35,6 +35,11 @@ describe("the contract", () => {
     expect(signedShare(p)).toBe(7313);
   });
 
+  it("says beforehand what somebody's part will cost whoever takes it over", () => {
+    expect(words(contractDocument(paper({})))).toContain("অন্য কারও অংশ কিনে ঢুকলে");
+    expect(words(contractDocument(paper({ kind: "BATCH_MUDARABA" })))).not.toContain("অন্য কারও অংশ কিনে ঢুকলে");
+  });
+
   it("in instalments still lets the business pay in cash at once, and says so", () => {
     const text = (exitRoute: "CASH_OR_SELL" | "FIXED_INSTALMENTS") => words(contractDocument(paper({ terms: { ...DEFAULT_TERMS, exitRoute } })));
     expect(text("FIXED_INSTALMENTS")).toContain("একবারে নগদে");

@@ -125,13 +125,19 @@ export async function storePaper(
   });
 }
 
-/** Rub personal details out of the papers already locked. The figures stay. */
-export async function erasePapers(db: Db, workspaceId: string, investorId: string) {
+/** Rub personal details out of the papers already locked. The figures stay. Answers how many could not be opened: nothing was rubbed out of those. */
+export async function erasePapers(db: Db, workspaceId: string, investorId: string): Promise<number> {
   const rows = await db.contractDocument.findMany({ where: { workspaceId, OR: [{ contract: { investorId } }, { debt: { investorId } }] }, select: { id: true, bodyEnc: true } });
+  let shut = 0;
   for (const r of rows) {
     const doc = openPaper(r.bodyEnc);
-    if (doc) await db.contractDocument.update({ where: { id: r.id }, data: { bodyEnc: encrypt(JSON.stringify(withoutPersonal(doc))) } });
+    if (!doc) {
+      shut++;
+      continue;
+    }
+    await db.contractDocument.update({ where: { id: r.id }, data: { bodyEnc: encrypt(JSON.stringify(withoutPersonal(doc))), witnesses: null, scanUrl: null } });
   }
+  return shut;
 }
 
 export { contractDocument };

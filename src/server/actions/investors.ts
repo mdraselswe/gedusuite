@@ -32,6 +32,7 @@ import {
 } from "@/lib/investors/documents";
 import { addendumPaper } from "@/lib/investors/papers";
 import { assertOwnKey, openSecret } from "@/lib/investors/secrets";
+import { ERASED } from "@/lib/investors/document";
 import { PoolRefused } from "@/lib/investors/pool-change";
 import { checksFrom } from "@/lib/investors/pool-checks";
 import { poolTx, problemsNow, readPoolNow } from "@/lib/investors/pool-write";
@@ -181,13 +182,21 @@ export async function erasePersonalDetails(slug: string, id: string): Promise<In
   if ([...row.contracts, ...row.debts].some((c) => c.status !== "CANCELLED" && (!c.closedDay || c.closedDay > cutoff))) {
     return { ok: false, error: "শেষ চুক্তি বন্ধের ৬ বছর পর ব্যক্তিগত তথ্য মোছা যায়" };
   }
-  await prisma.$transaction(async (tx) => {
-    await tx.investor.update({
-      where: { id },
-      data: { fatherNameEnc: null, addressEnc: null, nationalIdEnc: null, phone: null, statementTo: null, nomineeName: null, nomineeRelation: null },
+  // All of it or none: a paper that won't open still has the details in it.
+  try {
+    await prisma.$transaction(async (tx) => {
+      await tx.investor.update({
+        where: { id },
+        data: { fatherNameEnc: null, addressEnc: null, nationalIdEnc: null, phone: null, statementTo: null, nomineeName: null, nomineeRelation: null },
+      });
+      // Where their statements went is a phone number or an address of theirs.
+      await tx.settlementAck.updateMany({ where: { workspaceId: gate.workspaceId, atPayment: false, settlement: { contract: { investorId: id } } }, data: { sentTo: ERASED } });
+      const shut = await erasePapers(tx, gate.workspaceId, id);
+      if (shut) throw new PoolRefused(`${shut}টি কাগজ খোলা যায়নি, তাই কিছুই মোছা হয়নি। কাগজগুলো অন্য এনক্রিপশন key দিয়ে লেখা হয়ে থাকতে পারে।`);
     });
-    await erasePapers(tx, gate.workspaceId, id);
-  });
+  } catch (e) {
+    return refused(e);
+  }
   await recordActivity(gate.access, {
     action: "UPDATE", entity: "Investor", entityId: id, entityLabel: row.name, summary: "Personal details erased",
   });
