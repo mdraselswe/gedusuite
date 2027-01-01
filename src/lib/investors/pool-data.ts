@@ -609,12 +609,14 @@ export function reconcileNow(v: PoolView, extra: HoldingsExtra = {}): Reconcilia
 
 /**
  * The owners' capital a new ratio is measured by. What a courier paid short or
- * over, and old orders that don't add up, are in nobody's profit, so the ledger
- * still has them as the owners' while the till doesn't. Somebody putting money
- * in buys a share of what is there.
+ * over, old orders that don't add up, and the shelf's average cost moving away
+ * from what sold goods were charged at, are in nobody's profit, so the ledger
+ * still has them as the owners' while the shop doesn't. Somebody putting money
+ * in buys a share of what is there. Orders on their way are left out: their
+ * profit goes to those who were in when they were taken.
  */
 export function ownersThere(v: PoolView): bigint {
-  const gaps = reconcileNow(v).causes.filter((c) => c.key === "courierPayouts" || c.key === "orderDrift");
+  const gaps = reconcileNow(v).causes.filter((c) => ["courierPayouts", "orderDrift", "stock"].includes(c.key));
   return v.standing.owners.capital + sumPaisa(gaps.map((c) => c.amount));
 }
 

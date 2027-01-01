@@ -210,10 +210,12 @@ export async function restoreSnapshot(
   const productCategories = force(rows("productCategories"));
   const productVariants = rows("productVariants");
   const customers = force(rows("customers"));
-  const purchases = force(rows("purchases"));
   // Skip partners whose user no longer exists (would violate the FK).
   const partners = force(rows("partners")).filter((p) => userIds.has(p.userId as string));
   const validPartnerIds = new Set(partners.map((p) => p.id as string));
+  const paidByKnown = (list: Row[]): Row[] =>
+    list.map((r) => ({ ...r, paidByPartnerId: validPartnerIds.has(r.paidByPartnerId as string) ? r.paidByPartnerId : null }));
+  const purchases = paidByKnown(force(rows("purchases")));
   const profitDistributions = force(rows("profitDistributions"));
   // Null dangling distribution links (e.g. backups from before distributions
   // were included in the snapshot).
@@ -289,7 +291,7 @@ export async function restoreSnapshot(
   const orderItems = rows("orderItems");
   const orderGifts = rows("orderGifts");
   const returns = force(rows("returns"));
-  const internalPurchases = force(rows("internalPurchases"));
+  const internalPurchases = paidByKnown(force(rows("internalPurchases")));
   const stockAdjustments = force(rows("stockAdjustments"));
   const comboSets = force(rows("comboSets"));
   // ComboItem has no workspaceId of its own — it hangs off the combo — so it is
@@ -354,12 +356,13 @@ export async function restoreSnapshot(
       await insert("productCategories", tx.productCategory, productCategories);
       await insert("productVariants", tx.productVariant, productVariants);
       await insert("customers", tx.customer, customers);
+      // Before the goods: a purchase out of a partner's pocket points at them.
+      await insert("partners", tx.partner, partners);
       // Goods bought on time point at the debt, and the debt at who lent.
       const known = { userIds, partnerIds: validPartnerIds };
       await insertInvestorTables(tx, workspaceId, t, known, insert, "FIRST");
       const debtIds = validIds(t, "debts");
       await insert("purchases", tx.purchase, purchases.map((x) => ({ ...x, debtId: debtIds.has(x.debtId as string) ? x.debtId : null })));
-      await insert("partners", tx.partner, partners);
       await insert("profitDistributions", tx.profitDistribution, profitDistributions);
       // Before orders: an order carries the courier and zone that priced it.
       await insert("couriers", tx.courier, force(rows("couriers")));
