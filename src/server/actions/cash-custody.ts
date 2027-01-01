@@ -8,7 +8,6 @@ import {
   bankedSoFar,
   cashEntryNote,
   cashEntrySource,
-  codCollectable,
   collectionRecorded,
   courierChargeNote,
   deliveryCostCharged,
@@ -19,9 +18,11 @@ import { newActivityGroup, recordActivity } from "@/lib/activity";
 import { loadCourierCredentials } from "@/lib/courier-credentials";
 import { getPayment, listPayments } from "@/lib/steadfast";
 import {
+  advanceOn,
   orderShare,
   planOutsideParcels,
   settleIdentifiedParcels,
+  shareInEntry,
   traceOldPayout,
   writeOutsideParcels,
 } from "@/lib/courier-payouts";
@@ -530,15 +531,16 @@ export async function importCourierPayouts(
      * this as a shortfall on top of it would count the same gap twice.
      */
     const byTracking = new Map(orders.map((o) => [o.courierTrackingId, o]));
+    // Paid to the shop before the parcel went out, so not the courier's to send.
+    // Read before anything is banked below, while the entry still says so.
+    const advances = new Map<string, number>();
     for (const c of detail.data.consignments) {
       const order = byTracking.get(String(c.consignment_id));
       if (!order || order.status === "CANCELLED") continue;
-      const totals = computeOrderTotals(order);
+      const advance = advanceOn(order, Number(c.cod_amount), bankedSoFar(order.treasuryEntry));
+      advances.set(order.id, advance);
       // Prepaid CASH/bKash orders contribute zero COD to the courier.
-      const expected = codCollectable(
-        order.paymentMethod,
-        totals.invoicedTotal - totals.collectionShortfall,
-      );
+      const expected = orderShare(order, advance).cod;
       const gap = round2(Number(c.cod_amount) - expected);
       if (Math.abs(gap) < 0.01) continue;
       collectionGaps.push({
@@ -552,19 +554,36 @@ export async function importCourierPayouts(
 
     // Bank the ones that aren't banked yet, exactly as clicking each row would.
     for (const order of orders) {
-      if (order.cashInTreasury) continue;
+      // One banked for its advance is only part of the way: the courier has now
+      // sent the rest, and skipping it left that money out of the treasury.
+      const restArrived =
+        order.paymentMethod === "COURIER_COLLECTION" &&
+        order.paymentStatus === "PAID" &&
+        stillToBank(
+          depositAmount(order, computeOrderTotals(order)).net,
+          bankedSoFar(order.treasuryEntry),
+        ) > 0;
+      if (order.cashInTreasury && !restArrived) continue;
       await bankOrderCash(gate.access, order);
     }
 
-    // What the treasury actually holds against this payout — read back, so an
-    // order that could not be banked is left out of the sum rather than
-    // assumed into it. Whatever it doesn't cover ends up in the difference,
-    // which is the line that keeps the ledger equal to the bank either way.
-    const ordersTotal = round2(
-      orders.reduce((sum, o) => sum + orderShare(o).share, 0) - Number(detail.data.charges),
-    );
+    // What the orders' own entries hold of this payout, fees included. An order
+    // that could not be banked yet still counts: its money waits off the books
+    // until somebody confirms it, and then arrives as its own entry. Left in
+    // the difference instead, it was in the treasury twice from that day on.
+    const inEntries = orders.map((o) => shareInEntry(o, advances.get(o.id)));
+    const orderFees = round2(inEntries.reduce((sum, x) => sum + x.fee, 0));
+    const ordersTotal = round2(inEntries.reduce((sum, x) => sum + x.share, 0) - orderFees);
     const outsideTotal = round2(outside.reduce((sum, p) => sum + outsideShare(p), 0));
-    const difference = round2(Number(detail.data.total) - ordersTotal - outsideTotal);
+    // The fee is one figure for the whole payout. What the shop's own orders
+    // don't account for was charged on the parcels that aren't the shop's.
+    const outsideFee =
+      outside.length > 0 ? Math.max(0, round2(Number(detail.data.charges) - orderFees)) : 0;
+    // So whatever is left, the ledger ends up equal to the bank.
+    const difference = round2(Number(detail.data.total) - ordersTotal - (outsideTotal - outsideFee));
+    const prepaidDelivery = round2(
+      orders.reduce((sum, o, i) => sum + (orderShare(o, advances.get(o.id)).share - inEntries[i].share), 0),
+    );
 
     /**
      * What the courier billed for carrying these parcels, against what this
@@ -650,6 +669,10 @@ export async function importCourierPayouts(
               (Math.abs(deliveryGap) >= 0.01
                 ? ` ৳${Math.abs(deliveryGap)} of it is delivery charges: this app billed ` +
                   `৳${deliveryBilled} against the courier's ৳${detail.data.due_bills}.`
+                : "") +
+              (prepaidDelivery < 0
+                ? ` ৳${-prepaidDelivery} of it is delivery on parcels paid for in advance, which ` +
+                  `the courier takes out of the payout.`
                 : "") +
               (outside.length > 0
                 ? ` ৳${outsideTotal} for ${outside.length} parcel(s) with no order here is left out.`

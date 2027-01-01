@@ -42,7 +42,7 @@ describe.skipIf(!process.env.REHEARSAL)("after upgrading a production-shaped dat
   });
 
   it("an existing owner still gets in, with a cookie issued months ago", async () => {
-    await actAs("u_pw", { issuedAt: Math.floor(new Date("2026-06-01").getTime() / 1000) });
+    await actAs("u_pw", { authAt: Math.floor(new Date("2026-06-01").getTime() / 1000) });
     const access = await workspaceAccess("gedushop");
     expect(access?.role).toBe("OWNER");
   });

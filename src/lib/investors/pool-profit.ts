@@ -1,6 +1,6 @@
 import { computeOrderTotals, orderNetProfit, type ProfitableOrder } from "@/lib/orders";
 import {
-  amountCollected,
+  amountRemitted,
   amountOutstanding,
   bankedSoFar,
   depositAmount,
@@ -58,13 +58,10 @@ export type OrderVerdict = {
 /** Money that truly came in, less what the order cost (৩.৪). */
 export function unpaidOrderResult(order: PoolOrder): bigint {
   const totals = computeOrderTotals(order);
-  const paid = toPaisa(amountCollected(order, totals));
-  const shortfall = toPaisa(totals.collectionShortfall);
-  // A shortfall on money that never came at all isn't a second loss.
-  const reallyShort = shortfall < paid ? shortfall : paid;
-  return (
-    toPaisa(totals.netProfit) + shortfall - reallyShort - toPaisa(amountOutstanding(order, totals))
-  );
+  // The profit as if everything owed for the goods kept had arrived, then what
+  // did arrive in its place. amountRemitted already leaves out what went missing.
+  const ifAllArrived = toPaisa(totals.netProfit) + toPaisa(totals.shortfallLoss);
+  return ifAllArrived - toPaisa(totals.customerTotal) + toPaisa(amountRemitted(order, totals));
 }
 
 /** Where one order stands on a given Dhaka day. */

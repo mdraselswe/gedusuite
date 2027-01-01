@@ -8,7 +8,7 @@ import { assertWithinPlan } from "@/lib/billing";
 import { requireUser } from "@/lib/session";
 import { requireAccess } from "@/lib/authz";
 import { can } from "@/lib/rbac";
-import type { Role } from "@prisma/client";
+import type { Prisma, Role } from "@prisma/client";
 import { failed, type ActionFailure } from "@/lib/form";
 import { recordActivity } from "@/lib/activity";
 
@@ -32,8 +32,6 @@ export type InviteResult =
 
 /** OWNER-only: invite an email to the workspace with a role. */
 export async function inviteMember(formData: FormData): Promise<InviteResult> {
-  const user = await requireUser();
-
   const parsed = InviteSchema.safeParse({
     slug: formData.get("slug"),
     email: formData.get("email"),
@@ -44,22 +42,11 @@ export async function inviteMember(formData: FormData): Promise<InviteResult> {
   }
   const { slug, email, role } = parsed.data;
 
-  // Workspace+membership combined into one round trip (was 2 sequential),
-  // run concurrently with the existing-user lookup (independent of it).
-  const [membership, existingUser] = await Promise.all([
-    prisma.membership.findFirst({
-      where: { userId: user.id, workspace: { slug } },
-      select: { workspaceId: true, role: true, permissions: true },
-    }),
-    prisma.user.findUnique({ where: { email }, select: { id: true } }),
-  ]);
-  if (!membership) return { ok: false, error: "Workspace not found" };
-
-  // Authorize: only members with full Team access (OWNER) may invite.
-  if (!can(membership.role, "team", "full", membership.permissions)) {
-    return { ok: false, error: "You do not have permission to invite members" };
-  }
-  const workspaceId = membership.workspaceId;
+  // Only members with full Team access (OWNER) may invite.
+  const gate = await requireAccess(slug, "team", "full");
+  if (!gate.ok) return gate;
+  const { workspaceId, userId } = gate.access;
+  const existingUser = await prisma.user.findUnique({ where: { email }, select: { id: true } });
   const plan = await assertWithinPlan(workspaceId, "members");
   if (!plan.ok) return plan;
 
@@ -84,10 +71,10 @@ export async function inviteMember(formData: FormData): Promise<InviteResult> {
       workspaceId,
       role: role as Role,
       token,
-      invitedBy: user.id,
+      invitedBy: userId,
       expiresAt,
     },
-    update: { role: role as Role, token, invitedBy: user.id, acceptedAt: null, expiresAt },
+    update: { role: role as Role, token, invitedBy: userId, acceptedAt: null, expiresAt },
   });
 
   revalidatePath(`/${slug}/settings/team`);
@@ -99,6 +86,14 @@ export async function inviteMember(formData: FormData): Promise<InviteResult> {
 }
 
 export type Result = { ok: true } | ActionFailure;
+
+/**
+ * Take this workspace off a person's own Google backup. The Google link itself
+ * is theirs and stays, and one that backs up another workspace is not touched.
+ */
+async function stopPersonalBackup(tx: Prisma.TransactionClient, userId: string, workspaceId: string) {
+  await tx.userGoogleConnection.updateMany({ where: { userId, workspaceId }, data: { workspaceId: null } });
+}
 
 /** OWNER-only: change a member's role. Blocked if it would leave the workspace with no Owner. */
 export async function updateMemberRole(
@@ -123,7 +118,12 @@ export async function updateMemberRole(
     if (ownerCount <= 1) return { ok: false, error: "Workspace must have at least one Owner" };
   }
 
-  await prisma.membership.update({ where: { id: membershipId }, data: { role } });
+  await prisma.$transaction(async (tx) => {
+    await tx.membership.update({ where: { id: membershipId }, data: { role } });
+    if (!can(role, "backup", "view", target.permissions)) {
+      await stopPersonalBackup(tx, target.userId, workspaceId);
+    }
+  });
 
   // Who can see the treasury and who can hand out profit is decided here, so
   // a role change is the one edit an audit trail exists for above all others.
@@ -159,7 +159,10 @@ export async function removeMember(slug: string, membershipId: string): Promise<
     if (ownerCount <= 1) return { ok: false, error: "Workspace must have at least one Owner" };
   }
 
-  await prisma.membership.delete({ where: { id: membershipId } });
+  await prisma.$transaction(async (tx) => {
+    await tx.membership.delete({ where: { id: membershipId } });
+    await stopPersonalBackup(tx, target.userId, workspaceId);
+  });
 
   // Recorded before the row is gone, and the actor's name is snapshotted, so
   // removing somebody never removes the account of it.
@@ -176,26 +179,14 @@ export async function removeMember(slug: string, membershipId: string): Promise<
 }
 
 export async function revokeInvite(formData: FormData): Promise<void> {
-  const user = await requireUser();
   const slug = String(formData.get("slug") ?? "");
   const inviteId = String(formData.get("inviteId") ?? "");
 
-  const invite = await prisma.invite.findUnique({
-    where: { id: inviteId },
-    include: { workspace: true },
-  });
-  if (!invite) return;
+  const gate = await requireAccess(slug, "team", "full");
+  if (!gate.ok) return;
 
-  const membership = await prisma.membership.findUnique({
-    where: {
-      userId_workspaceId: { userId: user.id, workspaceId: invite.workspaceId },
-    },
-  });
-  if (!membership || !can(membership.role, "team", "full", membership.permissions)) {
-    return;
-  }
-
-  await prisma.invite.delete({ where: { id: inviteId } });
+  // Scoped to the workspace the access is for, not to whatever id was sent.
+  await prisma.invite.deleteMany({ where: { id: inviteId, workspaceId: gate.access.workspaceId } });
   revalidatePath(`/${slug}/settings/team`);
 }
 

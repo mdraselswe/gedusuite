@@ -580,7 +580,7 @@ function AdSetCard({
         fundingSource,
         paidByPartnerId: fundingPartnerField(fundingSource, paidByPartnerId),
         ...(Object.fromEntries(f.entries()) as Record<string, unknown>),
-      }),
+      }, adSet.name),
     );
     setAdding(false);
     if (!res) return;

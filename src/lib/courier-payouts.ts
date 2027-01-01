@@ -3,7 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { runSerializable } from "@/lib/tx";
 import { round2 } from "@/lib/money";
 import { computeOrderTotals } from "@/lib/orders";
-import { codCollectable, deliveryCostCharged } from "@/lib/order-cash";
+import { codCollectable, collectionRecorded, deliveryCostCharged, depositAmount } from "@/lib/order-cash";
 import { getPayment, type SteadfastCredentials, type SteadfastPayment, type SteadfastPaymentConsignment } from "@/lib/steadfast";
 import { collectedCod, fillDeliveryCharges, isPersonalInvoice, outsideShare } from "@/lib/outside-parcels";
 
@@ -20,16 +20,60 @@ type PayoutOrder = Awaited<
   ReturnType<typeof prisma.order.findFirstOrThrow<{ include: typeof ORDER_INCLUDE }>>
 >;
 
-/** What one order adds to a payout, before the fee charged on the whole of it. */
-export function orderShare(o: PayoutOrder): { cod: number; delivery: number; share: number } {
+/**
+ * What one order adds to a payout, before the fee charged on the whole of it.
+ * `advance` is what the customer had already paid the shop on a COD order; the
+ * courier was only ever sent to collect the rest.
+ */
+export function orderShare(
+  o: PayoutOrder,
+  advance = 0,
+): { cod: number; delivery: number; share: number } {
   const totals = computeOrderTotals(o);
   const base =
     o.status === "CANCELLED"
       ? Number(o.cancelledCollected)
       : totals.invoicedTotal - totals.collectionShortfall;
-  const cod = codCollectable(o.paymentMethod, base);
+  const cod = codCollectable(o.paymentMethod, base - advance);
   const delivery = deliveryCostCharged(o, totals);
   return { cod, delivery, share: round2(cod - delivery) };
+}
+
+/**
+ * What a COD customer had paid the shop before the parcel went out.
+ *
+ * Told by the courier's own figure being short of the invoice by exactly an
+ * amount this app has on record: the part payment on the order, or, once the
+ * order was marked paid and that was cleared, what the treasury already held.
+ * Any other gap is a collection that came up short, and stays one.
+ */
+export function advanceOn(
+  o: PayoutOrder,
+  collectedByCourier: number,
+  alreadyBanked: number,
+): number {
+  if (o.status === "CANCELLED") return 0;
+  const missing = round2(orderShare(o).cod - collectedByCourier);
+  if (missing <= 0) return 0;
+  return [Number(o.amountPaid), alreadyBanked].some((a) => Math.abs(a - missing) < 0.01) ? missing : 0;
+}
+
+/**
+ * The part of a payout that an order's own treasury entry carries, now or once
+ * its cash is confirmed. The payout's difference has to carry the rest.
+ *
+ * That is the whole share except on an order paid in advance. Its entry is the
+ * customer's money, which never went through the courier, while the courier
+ * still takes the delivery charge out of this payout. Counted as if the entry
+ * had it, the charge was in neither place, and the treasury read higher than
+ * the bank by every prepaid parcel's delivery.
+ */
+export function shareInEntry(o: PayoutOrder, advance = 0): { share: number; fee: number } {
+  const whole = { share: orderShare(o, advance).share, fee: Number(o.codFeeCost ?? 0) };
+  if (o.paymentMethod === "COURIER_COLLECTION") return whole;
+  // Nothing collected at all, a giveaway say: the entry is the courier's bill.
+  const onlyTheBill = collectionRecorded(o) && depositAmount(o, computeOrderTotals(o)).gross === 0;
+  return onlyTheBill ? whole : { share: 0, fee: 0 };
 }
 
 /**
@@ -227,7 +271,7 @@ export async function settleIdentifiedParcels(courierId: string, courierName: st
     const parcel = parcels.find((p) => p.consignmentId === order.courierTrackingId)!;
     const { payout } = parcel;
     if (!payout) continue;
-    const { share } = orderShare(order);
+    const { share, fee } = shareInEntry(order);
     await runSerializable(async (tx) => {
       const row = await tx.outsideParcel.findUnique({ where: { id: parcel.id } });
       if (!row) return;
@@ -239,7 +283,7 @@ export async function settleIdentifiedParcels(courierId: string, courierName: st
       );
       await tx.courierPayout.update({
         where: { id: payout.id },
-        data: { ordersTotal: { increment: share } },
+        data: { ordersTotal: { increment: round2(share - fee) } },
       });
       await tx.outsideParcel.delete({ where: { id: row.id } });
     });

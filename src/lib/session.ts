@@ -1,11 +1,10 @@
 import { cache } from "react";
 import { getServerSession } from "next-auth";
 import { redirect } from "next/navigation";
-import { authOptions } from "@/lib/auth";
+import { acceptsSession, authOptions } from "@/lib/auth";
 import type { SessionMembership } from "@/lib/auth";
 import { translate, isLocale, type Locale, type MsgKey } from "@/lib/i18n";
 import { prisma } from "@/lib/prisma";
-import { sessionIsVoid } from "@/lib/session-validity";
 
 /**
  * Cached per-request: a single page render calls this many times over (root
@@ -13,8 +12,17 @@ import { sessionIsVoid } from "@/lib/session-validity";
  * serverT). Each uncached call re-reads the cookie and re-decrypts the session
  * JWE from scratch. The cookie can't change mid-request, so one decode is
  * enough — React dedupes within a render pass.
+ *
+ * This is the one place the app accepts a session. A cookie from before the
+ * account's last password reset, or for an account that is gone, is no session
+ * at all: null, the same as signed out, so public pages still work and nothing
+ * that acts as the user has to remember to ask.
  */
-export const auth = cache(() => getServerSession(authOptions));
+export const auth = cache(async () => {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return session;
+  return (await acceptsSession(session.user.id, session.user.authAt)) ? session : null;
+});
 
 /** Server-side translator bound to the signed-in user's locale. */
 export async function serverT(): Promise<(k: MsgKey) => string> {
@@ -37,7 +45,7 @@ const membershipFor = cache(async (userId: string, slug: string) => {
     select: {
       workspaceId: true,
       role: true,
-      user: { select: { sessionsValidAfter: true, email: true, emailVerified: true } },
+      user: { select: { email: true, emailVerified: true } },
     },
   });
 });
@@ -58,7 +66,6 @@ export async function requireMembership(slug: string): Promise<{
   const user = await requireUser();
   const row = await membershipFor(user.id, slug);
   if (!row) redirect("/");
-  if (sessionIsVoid(user.issuedAt, row.user.sessionsValidAfter)) redirect("/login");
   return {
     user,
     membership: { workspaceId: row.workspaceId, slug, role: row.role },

@@ -1191,6 +1191,10 @@ export async function updateOrderStatus(
     courierId: order.courierId ?? undefined,
     courierZoneId: order.courierZoneId ?? undefined,
     weightKg: order.weightKg != null ? Number(order.weightKg) : undefined,
+    // The fee is a percentage of what is left after delivery, so it needs the
+    // charge on this order, not the rate table's: leaving it out put back the
+    // fee on 135 for a parcel the courier had billed 115 for.
+    deliveryCost: costs.deliveryCost ?? (order.deliveryCost == null ? undefined : Number(order.deliveryCost)),
     codAmount: codCollectable(order.paymentMethod, collectable),
   });
 
@@ -1815,6 +1819,15 @@ export async function recordCollectedAmount(
     };
   }
 
+  // The courier collects nothing on these, so whatever was typed would be read
+  // as the customer's own payment having gone missing.
+  if (order.paymentMethod !== "COURIER_COLLECTION") {
+    return {
+      ok: false,
+      error: "This order was paid in advance, so the courier had nothing to collect on it.",
+    };
+  }
+
   const totals = computeOrderTotals(order);
   if (!Number.isFinite(collected) || collected < 0) {
     return { ok: false, error: "Enter what the courier actually collected" };
@@ -2055,61 +2068,73 @@ export async function createReturn(
   }
   const d = parsed.data;
 
-  const item = await prisma.orderItem.findFirst({
-    where: { id: d.orderItemId, order: { workspaceId } },
-    include: {
-      returns: true,
-      // For the history line only: which order, and what was sent back.
-      order: { select: { customer: { select: { name: true } } } },
-      productVariant: {
-        select: { attributes: true, product: { select: { name: true } } },
-      },
-    },
-  });
-  if (!item) return { ok: false, error: "Order item not found" };
+  // What is left to return is decided and written in one serializable step. Read
+  // outside it, two saves at the same moment both saw the full quantity left, and
+  // the goods came back twice and the money left twice.
+  let saved;
+  try {
+    saved = await runSerializable(async (tx) => {
+      const item = await tx.orderItem.findFirst({
+        where: { id: d.orderItemId, order: { workspaceId } },
+        include: {
+          returns: true,
+          // For the history line only: which order, and what was sent back.
+          order: { select: { customer: { select: { name: true } } } },
+          productVariant: {
+            select: { attributes: true, product: { select: { name: true } } },
+          },
+        },
+      });
+      if (!item) return { ok: false as const, error: "Order item not found" };
 
-  const alreadyReturned = item.returns.reduce((s, r) => s + r.quantity, 0);
-  if (d.quantity > item.quantity - alreadyReturned) {
-    return { ok: false, error: "Return quantity exceeds remaining quantity" };
-  }
+      const alreadyReturned = item.returns.reduce((s, r) => s + r.quantity, 0);
+      if (d.quantity > item.quantity - alreadyReturned) {
+        return { ok: false as const, error: "Return quantity exceeds remaining quantity" };
+      }
 
-  // What these units were actually sold for, their share of the line discount
-  // taken off. A refund is reported rather than subtracted — the returned unit
-  // already drops out of revenue AND cost, so subtracting the cash again would
-  // count the return twice — and that is exactly why an over-refund was
-  // invisible: 5,000 handed back on a 500 item was accepted and showed up in no
-  // total anywhere. Bounded here, at the only place that knows the line.
-  const lineValue =
-    (Number(item.unitPrice) - Number(item.discount) / Math.max(1, item.quantity)) * d.quantity;
-  const maxRefund = round2(Math.max(0, lineValue));
-  if (round2(d.refundAmount) > maxRefund) {
-    return {
-      ok: false,
-      error:
-        `A refund of ${round2(d.refundAmount).toFixed(2)} is more than these ${d.quantity} unit(s) ` +
-        `were sold for (${maxRefund.toFixed(2)}). Enter what was actually handed back, or record ` +
-        `the extra as a treasury payment so it shows up somewhere.`,
-    };
-  }
+      // What these units were actually sold for, their share of the line discount
+      // taken off. A refund is reported rather than subtracted — the returned unit
+      // already drops out of revenue AND cost, so subtracting the cash again would
+      // count the return twice — and that is exactly why an over-refund was
+      // invisible: 5,000 handed back on a 500 item was accepted and showed up in no
+      // total anywhere. Bounded here, at the only place that knows the line.
+      const lineValue =
+        (Number(item.unitPrice) - Number(item.discount) / Math.max(1, item.quantity)) * d.quantity;
+      const maxRefund = round2(Math.max(0, lineValue));
+      if (round2(d.refundAmount) > maxRefund) {
+        return {
+          ok: false as const,
+          error:
+            `A refund of ${round2(d.refundAmount).toFixed(2)} is more than these ${d.quantity} unit(s) ` +
+            `were sold for (${maxRefund.toFixed(2)}). Enter what was actually handed back, or record ` +
+            `the extra as a treasury payment so it shows up somewhere.`,
+        };
+      }
 
-  await prisma.$transaction(async (tx) => {
-    await tx.return.create({
-      data: {
-        workspaceId,
-        orderItemId: d.orderItemId,
-        quantity: d.quantity,
-        refundAmount: d.refundAmount,
-        reason: d.reason?.trim() || null,
-        // Null until the box is actually here — see Return.receivedAt.
-        receivedAt: d.goodsInTransit ? null : new Date(),
-      },
+      await tx.return.create({
+        data: {
+          workspaceId,
+          orderItemId: d.orderItemId,
+          quantity: d.quantity,
+          refundAmount: d.refundAmount,
+          reason: d.reason?.trim() || null,
+          // Null until the box is actually here — see Return.receivedAt.
+          receivedAt: d.goodsInTransit ? null : new Date(),
+        },
+      });
+      // A returned unit lowers what the customer owed, so the cash confirmed
+      // into the treasury for this order is no longer all the business's. The
+      // refund shows as the deposit shrinking rather than as its own line —
+      // money that never reached the treasury can't leave it.
+      await syncOrderCashEntry(tx, workspaceId, item.orderId);
+      return { ok: true as const, item };
     });
-    // A returned unit lowers what the customer owed, so the cash confirmed
-    // into the treasury for this order is no longer all the business's. The
-    // refund shows as the deposit shrinking rather than as its own line —
-    // money that never reached the treasury can't leave it.
-    await syncOrderCashEntry(tx, workspaceId, item.orderId);
-  });
+  } catch (e) {
+    if (e instanceof ConcurrentWrite) return { ok: false, error: e.message };
+    throw e;
+  }
+  if (!saved.ok) return saved;
+  const { item } = saved;
 
   // Returned goods go back on the shelf, which can clear a low-stock alert —
   // unless they're still in the post, and then nothing has moved yet.

@@ -13,6 +13,7 @@ function order(over: Partial<OrderWithTotals>, items: Item[]): OrderWithTotals {
     deliveryCharge: 0,
     deliveryCost: null,
     codFeeCost: 0,
+    collectionShortfall: 0,
     packagingCost: 0,
     giftCost: 0,
     discount: 0,
@@ -261,7 +262,7 @@ describe("invoicedTotal", () => {
     returns: [] as { quantity: number; refundAmount: number }[],
     ...over,
   });
-  const base = { deliveryCharge: 100, packagingCost: 0, giftCost: 0, discount: 0 };
+  const base = { deliveryCharge: 100, collectionShortfall: 0, packagingCost: 0, giftCost: 0, discount: 0 };
 
   it("matches the customer total while nothing has come back", () => {
     const t = computeOrderTotals({ ...base, items: [item()] });
@@ -320,6 +321,44 @@ describe("invoicedTotal", () => {
     expect(shrunk.collectionShortfall).toBe(150);
     // Not −200 against 150 of revenue.
     expect(shrunk.netProfit).toBe(150 - 300 - 150);
+  });
+
+  // A parcel billed 1,040 and taken for 200, the 840 toy handed back.
+  const partDelivered = (over: { shortfall: number; refund?: number; returned?: number }) =>
+    computeOrderTotals({
+      ...base,
+      deliveryCharge: 80,
+      deliveryCost: 65,
+      codFeeCost: 1.35,
+      collectionShortfall: over.shortfall,
+      items: [
+        item({ unitPrice: 840, unitCost: 620, quantity: 1, returns: [{ quantity: over.returned ?? 1, refundAmount: over.refund ?? 0 }] }),
+        item({ unitPrice: 120, unitCost: 60, quantity: 1 }),
+      ],
+    });
+
+  it("doesn't charge a shortfall for goods that came back", () => {
+    const t = partDelivered({ shortfall: 840 });
+    // The gap against the courier's ledger is still the whole 840…
+    expect(t.collectionShortfall).toBe(840);
+    // …but nothing was lost: 200 came in, 60 of goods stayed out, 66.35 went to the courier.
+    expect(t.shortfallLoss).toBe(0);
+    expect(t.netProfit).toBe(73.65);
+  });
+
+  it("still charges what is missing beyond the goods that came back", () => {
+    expect(partDelivered({ shortfall: 900 }).shortfallLoss).toBe(60);
+    expect(partDelivered({ shortfall: 900 }).netProfit).toBe(13.65);
+    // Nothing back: all of it is a loss.
+    expect(partDelivered({ shortfall: 60, returned: 0 }).shortfallLoss).toBe(60);
+  });
+
+  it("counts a refund on top of a shortfall, and never more than the shortfall", () => {
+    // 200 came in and 100 of it was given back: 100 less than what they kept is worth.
+    expect(partDelivered({ shortfall: 840, refund: 100 }).shortfallLoss).toBe(100);
+    // Paid 980 of 1,040, then refunded the toy in full: the 60 is still missing.
+    expect(partDelivered({ shortfall: 60, refund: 840 }).shortfallLoss).toBe(60);
+    expect(partDelivered({ shortfall: 0, refund: 840 }).shortfallLoss).toBe(0);
   });
 
   it("prices a giveaway at the delivery alone", () => {

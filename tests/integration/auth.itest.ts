@@ -99,8 +99,8 @@ describe("password reset", () => {
     expect((await requestPasswordReset(fd({ email: "reset@example.com" }))).ok).toBe(true);
     const token = tokenFromOutbox("reset-password");
 
-    // A cookie issued BEFORE the reset...
-    const issuedBefore = Math.floor(Date.now() / 1000) - 600;
+    // A sign-in from BEFORE the reset...
+    const signedInBefore = Math.floor(Date.now() / 1000) - 600;
     const res = await resetPassword(fd({ token, password: "brand-new-pw-2" }));
     expect(res.ok).toBe(true);
 
@@ -110,8 +110,8 @@ describe("password reset", () => {
     expect(after.sessionsValidAfter).not.toBeNull();
 
     // ...no longer reaches workspace actions.
-    await actAs(u.id, { issuedAt: issuedBefore });
-    const denied = await createOrder(
+    await actAs(u.id, { authAt: signedInBefore });
+    const denied = createOrder(
       "reset-shop",
       fd({
         date: "2026-09-01",
@@ -122,7 +122,8 @@ describe("password reset", () => {
         items: [],
       }),
     );
-    expect(denied).toMatchObject({ ok: false, error: "Workspace not found or access denied" });
+    // Signed out altogether, so it is sent to sign in rather than told "no access".
+    await expect(denied).rejects.toThrow("REDIRECT:/login");
 
     // token is single-use
     expect((await resetPassword(fd({ token, password: "another-pw-3" }))).ok).toBe(false);

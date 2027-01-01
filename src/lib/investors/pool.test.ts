@@ -308,6 +308,17 @@ describe("money that never came (৩.৪)", () => {
     expect(t(unpaidOrderResult(order({ collectionShortfall: 60 })))).toBe(-680);
   });
 
+  it("doesn't take goods handed back at the door off twice", () => {
+    // Billed 1,040. The 840 toy went straight back and 200 was taken for the rest.
+    const line = (unitPrice: number, unitCost: number, back: number) => ({
+      unitPrice, unitCost, quantity: 1, discount: 0,
+      returns: back ? [{ quantity: 1, refundAmount: 0, receivedAt: new Date("2027-01-02") }] : [],
+    });
+    const door = { collectionShortfall: 840, items: [line(840, 500, 1), line(120, 50, 0)] };
+    expect(t(unpaidOrderResult(order({ ...door, paymentStatus: "PAID" })))).toBe(70);
+    expect(t(unpaidOrderResult(order(door)))).toBe(-130);
+  });
+
   it("is always the money that came in less what the order cost", () => {
     const rnd = seeded(5);
     for (let i = 0; i < 2000; i++) {

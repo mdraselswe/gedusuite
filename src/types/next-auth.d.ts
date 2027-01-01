@@ -7,8 +7,8 @@ declare module "next-auth" {
       id: string;
       memberships: SessionMembership[];
       locale?: string;
-      /** JWT issued-at, seconds since epoch. */
-      issuedAt?: number;
+      /** When they signed in, seconds since epoch. Absent on older cookies. */
+      authAt?: number;
     } & DefaultSession["user"];
   }
 }
@@ -18,5 +18,6 @@ declare module "next-auth/jwt" {
     uid?: string;
     memberships?: SessionMembership[];
     locale?: string;
+    authAt?: number;
   }
 }

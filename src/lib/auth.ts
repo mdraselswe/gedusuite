@@ -2,9 +2,11 @@ import type { NextAuthOptions } from "next-auth";
 import { PrismaAdapter } from "@auth/prisma-adapter";
 import CredentialsProvider from "next-auth/providers/credentials";
 import GoogleProvider from "next-auth/providers/google";
+import { decode, type JWTDecodeParams } from "next-auth/jwt";
 import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/prisma";
 import { clientIp, rateLimit, resetRateLimit } from "@/lib/rate-limit";
+import { sessionIsVoid } from "@/lib/session-validity";
 import type { Role } from "@prisma/client";
 
 export type SessionMembership = {
@@ -24,6 +26,29 @@ async function loadMemberships(userId: string): Promise<SessionMembership[]> {
     slug: m.workspace.slug,
     role: m.role,
   }));
+}
+
+/**
+ * Does the account still accept a sign-in from `authAt`? Not when it is gone,
+ * or when its password was reset since.
+ */
+export async function acceptsSession(userId: string, authAt: number | undefined): Promise<boolean> {
+  const account = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { sessionsValidAfter: true },
+  });
+  return account !== null && !sessionIsVoid(authAt, account.sessionsValidAfter);
+}
+
+/**
+ * How NextAuth's own endpoints read the cookie (see api/auth). They don't go
+ * through auth(): a refresh would renew a void cookie, and a Google sign-in
+ * would attach the new Google account to whoever that cookie belongs to.
+ */
+export async function decodeLive(params: JWTDecodeParams) {
+  const token = await decode(params);
+  if (token?.uid && !(await acceptsSession(token.uid, token.authAt))) return null;
+  return token;
 }
 
 export const authOptions: NextAuthOptions = {
@@ -119,7 +144,12 @@ export const authOptions: NextAuthOptions = {
     },
     async jwt({ token, user, trigger }) {
       // On sign-in, stamp the user id and load memberships once.
-      if (user) token.uid = user.id;
+      // Here and nowhere else: `authAt` has to survive every refresh unchanged,
+      // which is what the JWT's own iat does not do.
+      if (user) {
+        token.uid = user.id;
+        token.authAt = Math.floor(Date.now() / 1000);
+      }
       // Refresh memberships on sign-in and whenever the client calls update()
       // (e.g. right after creating a workspace or accepting an invite).
       if (user || trigger === "update") {
@@ -140,8 +170,8 @@ export const authOptions: NextAuthOptions = {
         session.user.memberships =
           (token.memberships as SessionMembership[] | undefined) ?? [];
         session.user.locale = (token.locale as string) ?? "en";
-        // When this cookie was issued; compared with User.sessionsValidAfter.
-        session.user.issuedAt = typeof token.iat === "number" ? token.iat : undefined;
+        // When they signed in; compared with User.sessionsValidAfter in auth().
+        session.user.authAt = token.authAt;
       }
       return session;
     },

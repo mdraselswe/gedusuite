@@ -318,7 +318,9 @@ export function PurchaseManager({
       fd.set("unitCost", String(round2(cost / upp)));
       if (sale) fd.set("salePrice", String(round2(parseFloat(sale) / upp)));
     }
-    const res = await askEarmark(fd, (f) => submitOrQueue("purchase.create", slug, Object.fromEntries(f.entries())));
+    const res = await askEarmark(fd, (f) =>
+      submitOrQueue("purchase.create", slug, Object.fromEntries(f.entries()), variant.label),
+    );
     setLoading(false);
     if (!res) return;
     if (!res.ok) {

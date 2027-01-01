@@ -20,6 +20,7 @@ const giveaway = {
   // …but the courier still charges the shop for the trip.
   deliveryCost: 65,
   codFeeCost: 0,
+  collectionShortfall: 0,
   packagingCost: 0,
   giftCost: 0,
   items: [{ unitPrice: 130, unitCost: 80, quantity: 1, discount: 0, returns: [] }],

@@ -18,7 +18,10 @@ describe("sessionIsVoid", () => {
   it("keeps a session issued in the same second as the reset", () => {
     expect(sessionIsVoid(sec(T), T)).toBe(false);
   });
-  it("does not lock out a cookie that has no iat", () => {
-    expect(sessionIsVoid(undefined, T)).toBe(false);
+  // Used to be left alone. A missing time now means a cookie from before sign-in
+  // times were recorded, which after a reset could be the stolen one.
+  it("voids a cookie with no sign-in time once there was a reset, and only then", () => {
+    expect(sessionIsVoid(undefined, T)).toBe(true);
+    expect(sessionIsVoid(undefined, null)).toBe(false);
   });
 });
