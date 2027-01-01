@@ -121,7 +121,7 @@ export async function storePaper(
     });
   }
   return db.contractDocument.create({
-    data: { workspaceId, ...(typeof of === "string" ? { contractId: of } : of), kind: doc.kind, number: doc.number, version: doc.version, status, bodyEnc: encrypt(JSON.stringify(doc)), pending: pending && JSON.stringify(pending) },
+    data: { workspaceId, ...(typeof of === "string" ? { contractId: of } : of), kind: doc.kind, number: doc.number, version: doc.version, status, lockedAt: new Date(), bodyEnc: encrypt(JSON.stringify(doc)), pending: pending && JSON.stringify(pending) },
   });
 }
 
