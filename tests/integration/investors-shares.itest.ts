@@ -211,7 +211,7 @@ describe("company shares", () => {
 
   it("warns before control changes hands, and buys back only with money that is the owners'", async () => {
     await opened(20000);
-    const big = await issue({ amount: 100000, companyValue: 50000 });
+    const big = await issue({ amount: 12500, companyValue: 50000 });
     expect(await confirm(big, { controlOk: "" })).toMatchObject({ ok: false, error: expect.stringContaining("নিয়ন্ত্রণ") });
     must(await shares.cancelShareDraft(shop.slug, big));
     await shop.buy(10, "2027-01-01", { fundingSource: "CREDIT" });
@@ -227,6 +227,32 @@ describe("company shares", () => {
     const entry = await prisma.treasuryEntry.findFirstOrThrow({ where: { workspaceId: shop.ws, shareEventId: { not: null } } });
     expect(await deleteTreasuryEntry(shop.slug, entry.id)).toMatchObject({ ok: false });
     expect(await deletePartnerTxn(shop.slug, entry.partnerTxnId!)).toMatchObject({ ok: false });
+  });
+
+  it("those who came later never own more than 40% together, whichever way they get it", async () => {
+    await opened(400000);
+    const over = { kind: "ISSUE", to: "new", newName: "ঘ", companyValue: 800000, ...PAPER };
+    expect(await shares.saveShareDraft(shop.slug, fd({ ...over, amount: 540000 }))).toMatchObject({ ok: false, error: expect.stringContaining("40%") });
+    must(await confirm(await issue({ amount: 400000 })));
+    expect(await percents()).toMatchObject({ গ: 33.33 });
+    const till = await treasuryBalance(shop.ws);
+    const kha = await holder("খ");
+    expect(await shares.saveShareDraft(shop.slug, fd({ kind: "BUYBACK", fromId: kha, shares: 400000, amount: 1000, priorProfit: "OWED", ...PAPER })))
+      .toMatchObject({ ok: false, error: expect.stringContaining("40%") });
+    expect(await treasuryBalance(shop.ws)).toBe(till);
+    must(await shares.saveShareDraft(shop.slug, fd({ kind: "TRANSFER", fromId: kha, to: "new", newName: "ছেলে", shares: 400000, amount: 0, reason: "উত্তরাধিকার", priorProfit: "OWED", ...PAPER })));
+  });
+
+  it("two sales agreed apart can't pass 40% together", async () => {
+    await opened(400000);
+    const sell = (from: string, name: string) =>
+      draft({ kind: "TRANSFER", fromId: from, to: "new", newName: name, shares: 300000, amount: 1000, priorProfit: "OWED", ...PAPER });
+    const [ka, kha] = [await holder("মালিক"), await holder("খ")];
+    const both = [await sell(ka, "গ"), await sell(kha, "ঘ")];
+    await prisma.shareOffer.createMany({ data: [ka, kha].map((sellerId) => ({ workspaceId: shop.ws, sellerId, shares: 300000, price: 1000, day: "2026-11-01", untilDay: "2026-12-01" })) });
+    must(await confirm(both[0]));
+    expect(await confirm(both[1])).toMatchObject({ ok: false, error: expect.stringContaining("40%") });
+    expect(await percents()).toMatchObject({ গ: 30, খ: 40 });
   });
 
   it("শ-৪: with a pool open the ratio moves at book value, whatever the company is worth", async () => {

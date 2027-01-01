@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { entitlement } from "./entitlement";
 import { ZERO, sumPaisa } from "./paisa";
 import {
-  OPENING_SHARES, controlChanges, holdingBps, holdingsAt, holdingsNow, issueQuote, openingShares, ownerEntitlements, ownerEras, offerProblem, payoutByLeft, splitByHoldings,
+  OPENING_SHARES, controlChanges, holdingBps, holdingsAt, holdingsNow, investorCapProblem, issueQuote, openingShares, ownerEntitlements, ownerEras, offerProblem, payoutByLeft, splitByHoldings,
   totalShares, type ShareMove,
 } from "./shares";
 import { p, seeded, t } from "./testkit";
@@ -15,6 +15,34 @@ const ISSUE: ShareMove = { id: "i", kind: "ISSUE", day: "2027-02-01", fromId: nu
 const SALE: ShareMove = { id: "t", kind: "TRANSFER", day: "2027-03-01", fromId: "ক", toId: "ঘ", shares: n(1000) };
 const pct = (h: Map<string, bigint>) => Object.fromEntries([...h].filter(([, x]) => x > ZERO).map(([k, x]) => [k, holdingBps(x, totalShares(h)) / 100]));
 const taka = (m: Map<string, bigint>) => Object.fromEntries([...m].map(([k, x]) => [k, t(x)]));
+
+describe("what people who came later may own together", () => {
+  const next = (o: Partial<ShareMove>): ShareMove => ({ id: "n", kind: "ISSUE", day: "2027-04-01", fromId: null, toId: "গ", shares: n(1), ...o });
+
+  it("is 40% and not a share more, however many of them there are", () => {
+    // 6,000 of 15,000 is 40%.
+    expect(investorCapProblem(START, next({ shares: n(6666) }))).toBeNull();
+    expect(investorCapProblem(START, next({ shares: n(6667) }))).toContain("40%");
+    const two = [...START, ISSUE];
+    expect(investorCapProblem(two, next({ toId: "ঘ", shares: n(4166) }))).toBeNull();
+    expect(investorCapProblem(two, next({ toId: "ঘ", shares: n(4167) }))).toContain("40%");
+    expect(investorCapProblem(two, next({ kind: "CONVERT", toId: "ঘ", shares: n(4167) }))).toContain("40%");
+  });
+
+  it("counts a sale to them and a buyback from a founder, and never stops their part from falling", () => {
+    expect(investorCapProblem(START, next({ kind: "TRANSFER", fromId: "ক", shares: n(4001) }))).toContain("40%");
+    const at40 = [...START, next({ kind: "TRANSFER", fromId: "ক", shares: n(4000) })];
+    expect(investorCapProblem(at40, next({ kind: "BUYBACK", fromId: "খ", toId: null }))).toContain("40%");
+    expect(investorCapProblem(at40, next({ toId: "খ" }))).toBeNull();
+    expect(investorCapProblem(at40, next({ kind: "TRANSFER", fromId: "ক", toId: "খ" }))).toBeNull();
+    const past = [...START, next({ kind: "TRANSFER", fromId: "ক", shares: n(5000) })];
+    expect(investorCapProblem(past, next({ kind: "TRANSFER", fromId: "গ", toId: "ক" }))).toBeNull();
+  });
+
+  it("leaves a gift or an inheritance alone", () => {
+    expect(investorCapProblem(START, next({ kind: "TRANSFER", fromId: "ক", shares: n(6000) }), true)).toBeNull();
+  });
+});
 
 describe("company shares: the guide's examples", () => {
   it("শ-১: 2,00,000 into a company worth 8,00,000 buys 2,500 shares, 20%", () => {

@@ -23,7 +23,7 @@ import { assertCash, planPeriod, poolTx, readPoolNow, writePeriod } from "@/lib/
 import {
   SharesRefused, holdingsNow, issueQuote, offerProblem, openingShares, totalShares, type Holdings,
 } from "@/lib/investors/shares";
-import { PRIOR_PROFIT, eventEffect, settlePrior, settleSold, sharesRule, writeLine } from "@/lib/investors/share-write";
+import { PRIOR_PROFIT, assertInvestorCap, eventEffect, settlePrior, settleSold, sharesRule, writeLine } from "@/lib/investors/share-write";
 
 /**
  * Company shares (৩.১৩). Only an owner of the workspace writes here: these
@@ -119,7 +119,8 @@ export async function saveShareDraft(slug: string, form: FormData): Promise<Inve
   if (!parsed.success) return failed(parsed.error);
   const d = parsed.data;
   try {
-    const held = holdingsNow(await shareMoves(prisma, workspaceId));
+    const moves = await shareMoves(prisma, workspaceId);
+    const held = holdingsNow(moves);
     let shares = d.shares ?? 0;
     let cost = d.amount;
     if (d.kind === "ISSUE") {
@@ -140,6 +141,7 @@ export async function saveShareDraft(slug: string, form: FormData): Promise<Inve
     const id = await prisma.$transaction(async (tx) => {
       const toId = d.kind === "BUYBACK" ? null : await receiver(tx, workspaceId, d.to ?? "", d.newName ?? "", d.newPhone ?? "");
       if (toId && toId === d.fromId) throw new SharesRefused("নিজেকে share দেওয়া যায় না");
+      assertInvestorCap(moves, { kind: d.kind, fromId: d.kind === "ISSUE" ? null : (d.fromId ?? null), toId, shares: BigInt(shares) }, cost);
       const row = await tx.shareEvent.create({
         data: {
           workspaceId, kind: d.kind, shares, amount: cost, toId, fromId: d.kind === "ISSUE" ? null : d.fromId,

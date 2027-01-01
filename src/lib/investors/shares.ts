@@ -151,6 +151,28 @@ export function payoutByLeft(left: ReadonlyMap<string, bigint>, now: Holdings, a
   return out;
 }
 
+/** The most that people who came after the first owners may hold together. */
+export const INVESTOR_MAX_PERCENT = 40;
+
+/**
+ * Why an event would leave the first owners with too little, or null.
+ *
+ * They are whoever the ledger was opened with, so a login given to an investor
+ * later doesn't make one of them. Only an event that raises the others' part
+ * is refused: one that lowers it is always a way back. A gift or an
+ * inheritance is nobody investing, and isn't stopped.
+ */
+export function investorCapProblem(events: readonly ShareMove[], next: ShareMove, free = false): string | null {
+  if (next.kind === "OPENING" || free) return null;
+  const first = new Set(events.filter((e) => e.kind === "OPENING").map((e) => e.toId));
+  const part = (h: Holdings) => ({ held: sumPaisa([...h].filter(([id]) => !first.has(id)).map(([, n]) => n)), total: totalShares(h) });
+  const [before, after] = [part(holdingsNow(events)), part(holdingsNow([...events, next]))];
+  const grew = after.held * before.total > before.held * after.total;
+  if (!grew || after.held * BigInt(100) <= after.total * BigInt(INVESTOR_MAX_PERCENT)) return null;
+  const would = Math.ceil((Number(after.held) / Number(after.total)) * 10_000) / 100;
+  return `এতে পরে আসা সবার মালিকানা মিলে ${would}% হবে। সীমা ${INVESTOR_MAX_PERCENT}%, বাকিটা শুরুর মালিকদের হাতে থাকতে হবে।`;
+}
+
 export type Offer = { sellerId: string; shares: number; untilDay: string; closed: boolean; answers: Record<string, { yes: boolean }> };
 
 /**

@@ -4,7 +4,7 @@ import { round2 } from "@/lib/money";
 import { ConcurrentWrite } from "@/lib/tx";
 import { ZERO, fromPaisa, mulDiv, sumPaisa } from "./paisa";
 import { ownerBook, shareMoves } from "./owner-shares";
-import { SharesRefused, controlChanges, holdingsNow, splitByHoldings, totalShares, type Holdings, type ShareMove } from "./shares";
+import { SharesRefused, controlChanges, holdingsNow, investorCapProblem, splitByHoldings, totalShares, type Holdings, type ShareMove } from "./shares";
 
 /** Writing the ownership ledger. Every caller is inside poolTx. */
 
@@ -56,6 +56,12 @@ export async function settleSold(
   };
 }
 
+/** Refuses what would take the others past their limit. Asked for a draft, and again when it is agreed. */
+export function assertInvestorCap(moves: readonly ShareMove[], next: Omit<ShareMove, "id" | "day">, amount: number) {
+  const problem = investorCapProblem(moves, { ...next, id: "next", day: "9999-12-30" }, next.kind === "TRANSFER" && amount === 0);
+  if (problem) throw new SharesRefused(problem);
+}
+
 /** What an event would do, or a refusal: too few shares, or control changing unsaid. */
 export async function eventEffect(workspaceId: string, move: Omit<ShareMove, "id" | "day">, controlOk: boolean): Promise<{ before: Holdings; after: Holdings }> {
   const moves = await shareMoves(prisma, workspaceId);
@@ -79,7 +85,9 @@ export type NewLine = {
 export async function writeLine(tx: Tx, workspaceId: string, line: NewLine, draftId?: string): Promise<string> {
   // Read again here: of two people selling the same shares, only one can.
   const moves = await shareMoves(tx, workspaceId);
-  holdingsNow([...moves, { id: "next", kind: line.kind, day: line.day, fromId: line.fromId ?? null, toId: line.toId ?? null, shares: BigInt(line.shares) }]);
+  const next = { kind: line.kind, fromId: line.fromId ?? null, toId: line.toId ?? null, shares: BigInt(line.shares) };
+  holdingsNow([...moves, { ...next, id: "next", day: line.day }]);
+  assertInvestorCap(moves, next, line.amount);
   const last = await tx.shareEvent.aggregate({ where: { workspaceId }, _max: { seq: true } });
   const data = {
     seq: (last._max.seq ?? 0) + 1, status: "CONFIRMED" as const, day: line.day, confirmedAt: new Date(), confirmedById: line.userId,
