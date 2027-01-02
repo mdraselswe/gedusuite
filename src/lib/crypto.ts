@@ -7,6 +7,19 @@ import {
 
 // AES-256-GCM at-rest encryption for stored OAuth tokens. The key is derived
 // from BACKUP_ENCRYPTION_KEY (fall back to NEXTAUTH_SECRET) via SHA-256.
+const keyFrom = (secret: string) => createHash("sha256").update(secret).digest();
+
+/**
+ * The secrets a stored value may have been locked with, the current one first.
+ * A server that began without BACKUP_ENCRYPTION_KEY locked everything with the
+ * login secret, and that must still open once the key is set. Only for
+ * reading: new values are always locked with the first.
+ */
+export function readingSecrets(): string[] {
+  const all = [process.env.BACKUP_ENCRYPTION_KEY, process.env.NEXTAUTH_SECRET];
+  return [...new Set(all.filter((s): s is string => !!s))];
+}
+
 let warnedFallback = false;
 function key(): Buffer {
   const secret = process.env.BACKUP_ENCRYPTION_KEY || process.env.NEXTAUTH_SECRET;
@@ -19,7 +32,7 @@ function key(): Buffer {
         "Set a separate BACKUP_ENCRYPTION_KEY (and keep the old value until credentials are re-saved).",
     );
   }
-  return createHash("sha256").update(secret).digest();
+  return keyFrom(secret);
 }
 
 /** Encrypt a string → "iv:tag:ciphertext" (all base64). */
@@ -31,12 +44,11 @@ export function encrypt(plain: string): string {
   return `${iv.toString("base64")}:${tag.toString("base64")}:${enc.toString("base64")}`;
 }
 
-/** Decrypt a value produced by encrypt(). Returns null if malformed/invalid. */
-export function decrypt(payload: string): string | null {
+function open(payload: string, k: Buffer): string | null {
   try {
     const [ivB64, tagB64, dataB64] = payload.split(":");
     if (!ivB64 || !tagB64 || !dataB64) return null;
-    const decipher = createDecipheriv("aes-256-gcm", key(), Buffer.from(ivB64, "base64"));
+    const decipher = createDecipheriv("aes-256-gcm", k, Buffer.from(ivB64, "base64"));
     decipher.setAuthTag(Buffer.from(tagB64, "base64"));
     const dec = Buffer.concat([
       decipher.update(Buffer.from(dataB64, "base64")),
@@ -46,4 +58,13 @@ export function decrypt(payload: string): string | null {
   } catch {
     return null;
   }
+}
+
+/** Decrypt a value produced by encrypt(). Returns null if malformed/invalid. */
+export function decrypt(payload: string): string | null {
+  for (const secret of readingSecrets()) {
+    const value = open(payload, keyFrom(secret));
+    if (value !== null) return value;
+  }
+  return null;
 }

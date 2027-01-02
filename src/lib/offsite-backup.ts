@@ -1,5 +1,6 @@
 import { createHash, createHmac, createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { gzipSync, gunzipSync } from "node:zlib";
+import { readingSecrets } from "@/lib/crypto";
 
 /**
  * Off-site copy of a workspace snapshot, in any S3-compatible bucket
@@ -45,10 +46,12 @@ export function offsiteConfig(): S3Config | null {
 
 // ── encryption (binary: iv | tag | ciphertext) ────────────────────────
 
+const encKeyFrom = (secret: string) => createHash("sha256").update(`offsite:${secret}`).digest();
+
 function encKey(): Buffer {
   const secret = process.env.BACKUP_ENCRYPTION_KEY || process.env.NEXTAUTH_SECRET;
   if (!secret) throw new Error("BACKUP_ENCRYPTION_KEY or NEXTAUTH_SECRET must be set");
-  return createHash("sha256").update(`offsite:${secret}`).digest();
+  return encKeyFrom(secret);
 }
 
 export function sealSnapshot(json: string): Buffer {
@@ -62,10 +65,18 @@ export function openSnapshot(blob: Buffer): string {
   const iv = blob.subarray(0, 12);
   const tag = blob.subarray(12, 28);
   const body = blob.subarray(28);
-  const decipher = createDecipheriv("aes-256-gcm", encKey(), iv);
-  decipher.setAuthTag(tag);
-  const gz = Buffer.concat([decipher.update(body), decipher.final()]);
-  return gunzipSync(gz).toString("utf8");
+  let failure: unknown = new Error("BACKUP_ENCRYPTION_KEY or NEXTAUTH_SECRET must be set");
+  for (const secret of readingSecrets()) {
+    try {
+      const decipher = createDecipheriv("aes-256-gcm", encKeyFrom(secret), iv);
+      decipher.setAuthTag(tag);
+      const gz = Buffer.concat([decipher.update(body), decipher.final()]);
+      return gunzipSync(gz).toString("utf8");
+    } catch (e) {
+      failure = e;
+    }
+  }
+  throw failure;
 }
 
 // ── SigV4 PUT ─────────────────────────────────────────────────────────
