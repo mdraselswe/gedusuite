@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { NextConfig } from "next";
 import withSerwistInit from "@serwist/next";
 
@@ -83,6 +84,16 @@ const nextConfig: NextConfig = {
 const withSerwist = withSerwistInit({
   swSrc: "src/app/sw.ts",
   swDest: "public/sw.js",
+  // The page sw.ts shows when a page can't be loaded without a connection. It
+  // has to be on the device beforehand, and only files are put there by
+  // themselves. New on every build, because it names that build's own files.
+  // (additionalPrecacheEntries would replace the list of public files.)
+  manifestTransforms: [
+    (entries) => ({
+      manifest: [...entries, { url: "/offline", revision: randomUUID(), size: 0 }],
+      warnings: [],
+    }),
+  ],
   // Disable the SW in dev so hot-reload isn't fighting a cached shell.
   disable: process.env.NODE_ENV === "development",
 });
