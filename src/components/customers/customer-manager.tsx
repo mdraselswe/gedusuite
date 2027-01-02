@@ -196,15 +196,18 @@ export function CustomerManager({
         );
     setLoading(false);
     if (!res.ok) return toast.error(res.error ?? "Failed");
+    const queued = "queued" in res && res.queued;
     toast.success(
       editing
         ? "Customer updated"
-        : "queued" in res && res.queued
+        : queued
           ? "Saved offline — will sync when online"
           : "Customer added",
     );
     setOpen(false);
-    router.refresh();
+    // Kept on the device: there is nothing new to fetch, and asking for it
+    // without a connection replaces this page with the offline one.
+    if (!queued) router.refresh();
   }
 
   async function onDelete(c: Customer) {

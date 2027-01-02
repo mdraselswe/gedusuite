@@ -585,12 +585,13 @@ function AdSetCard({
     setAdding(false);
     if (!res) return;
     if (!res.ok) return toast.error(res.error ?? "Failed");
-    toast.success(
-      "queued" in res && res.queued ? "Saved offline — will sync when online" : "Spend added",
-    );
+    const queued = "queued" in res && res.queued;
+    toast.success(queued ? "Saved offline — will sync when online" : "Spend added");
     (e.target as HTMLFormElement).reset();
     setSpendDate(toDhakaInputValue(new Date()));
-    router.refresh();
+    // Kept on the device: there is nothing new to fetch, and asking for it
+    // without a connection replaces this page with the offline one.
+    if (!queued) router.refresh();
   }
 
   function openEditSpend(s: Spend) {

@@ -338,7 +338,9 @@ export function PurchaseManager({
       fundingPartnerField(fundingSource, paidByPartnerId) ? paidByPartnerId : NO_PARTNER,
     );
     setBuyUnit("PIECE");
-    router.refresh();
+    // Kept on the device: there is nothing new to fetch, and asking for it
+    // without a connection replaces this page with the offline one.
+    if (!res.queued) router.refresh();
   }
 
   async function onSubmitEdit(e: React.FormEvent<HTMLFormElement>) {
